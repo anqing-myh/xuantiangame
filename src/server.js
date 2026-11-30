@@ -102,7 +102,7 @@ function createServer({ dataFile = process.env.DATA_FILE || path.join(ROOT, 'dat
     if (request.method === 'POST' && likeMatch) {
       const gameId = likeMatch[1];
       if (!GAME_IDS.has(gameId)) {
-        sendJson(response, 404, { error: '没有找到这个互动项目。' });
+        sendJson(response, 404, { error: '没有找到这款游戏。' });
         return true;
       }
       if (isRateLimited(request, `like:${gameId}`, 60, 60 * 60 * 1000)) {
@@ -213,7 +213,7 @@ function createServer({ dataFile = process.env.DATA_FILE || path.join(ROOT, 'dat
 if (require.main === module) {
   const port = Number(process.env.PORT || 3000);
   createServer().listen(port, '127.0.0.1', () => {
-    process.stdout.write(`玄天工作站已启动：http://127.0.0.1:${port}\n`);
+    process.stdout.write(`玄天游戏已启动：http://127.0.0.1:${port}\n`);
   });
 }
 

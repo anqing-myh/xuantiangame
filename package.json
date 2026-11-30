@@ -2,7 +2,7 @@
   "name": "xuantiangame-home",
   "version": "1.0.0",
   "private": true,
-  "description": "玄天工作站个人创作主页",
+  "description": "玄天游戏独立游戏导航页",
   "scripts": {
     "start": "node src/server.js",
     "dev": "node --watch src/server.js",
