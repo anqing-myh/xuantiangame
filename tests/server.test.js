@@ -7,7 +7,9 @@ const { createServer } = require('../src/server');
 
 async function withServer(run) {
   const directory = await fs.mkdtemp(path.join(os.tmpdir(), 'xuantiangame-'));
-  const server = createServer({ dataFile: path.join(directory, 'reactions.json') });
+  const server = createServer({ dataFile: path.join(directory, 'reactions.json'), accountOptions: {
+    filename: path.join(directory, 'accounts.sqlite'), origin: 'http://127.0.0.1:3000', production: false, trustProxy: false
+  } });
   await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
   const baseUrl = `http://127.0.0.1:${server.address().port}`;
   try {
@@ -114,6 +116,15 @@ test('unchanged static files return 304 without downloading their contents again
         method: 'HEAD', headers: { 'If-None-Match': '"older-version"' }
       });
       assert.equal(stale.status, 200, assetPath);
+    }
+  });
+});
+
+test('encoded asset traversal cannot expose server files or account databases', async () => {
+  await withServer(async (baseUrl) => {
+    for (const resource of ['/assets/..%2fpackage.json', '/assets/..%2fsrc/server.js', '/assets/..%5cpackage.json', '/assets/..%2fdata/accounts.sqlite']) {
+      const response = await fetch(baseUrl + resource);
+      assert.ok([403, 404].includes(response.status), resource);
     }
   });
 });

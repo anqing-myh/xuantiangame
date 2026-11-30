@@ -69,3 +69,10 @@ document.querySelectorAll('.main-nav a').forEach((link) => link.addEventListener
 }));
 
 loadLikes();
+
+fetch('/api/auth/session', { credentials: 'same-origin', cache: 'no-store' })
+  .then((response) => response.ok ? response.json() : null)
+  .then((session) => {
+    if (session?.user) document.querySelector('#account-nav').textContent = '我的账号';
+  })
+  .catch(() => {});

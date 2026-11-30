@@ -2,6 +2,7 @@ const http = require('node:http');
 const fs = require('node:fs');
 const path = require('node:path');
 const { createHash } = require('node:crypto');
+const { createAccounts } = require('./accounts');
 
 const ROOT = path.resolve(__dirname, '..');
 const PUBLIC = path.join(ROOT, 'public');
@@ -18,7 +19,15 @@ const MIME_TYPES = {
   '.ico': 'image/x-icon'
 };
 
-function createServer({ dataFile = process.env.DATA_FILE || path.join(ROOT, 'data', 'reactions.json') } = {}) {
+function createServer({ dataFile = process.env.DATA_FILE || path.join(ROOT, 'data', 'reactions.json'), accountOptions = {} } = {}) {
+  const accounts = createAccounts({
+    filename: process.env.AUTH_DB_FILE || path.join(path.dirname(dataFile), 'accounts.sqlite'),
+    origin: process.env.PUBLIC_ORIGIN || (process.env.NODE_ENV === 'production'
+      ? 'https://www.xuantiangame.com' : `http://127.0.0.1:${process.env.PORT || 3000}`),
+    production: process.env.NODE_ENV === 'production',
+    trustProxy: process.env.TRUST_PROXY === '1',
+    ...accountOptions
+  });
   const limits = new Map();
   let writeQueue = Promise.resolve();
   // A deployment restarts the service, so changed images get new cache URLs.
@@ -141,8 +150,9 @@ function createServer({ dataFile = process.env.DATA_FILE || path.join(ROOT, 'dat
       return;
     }
     if (pathname === '/') pathname = '/index.html';
-    const base = pathname.startsWith('/assets/') ? ROOT : PUBLIC;
-    const relative = pathname.startsWith('/assets/') ? pathname.slice(1) : pathname.slice(1);
+    const isAsset = pathname.startsWith('/assets/');
+    const base = isAsset ? path.join(ROOT, 'assets') : PUBLIC;
+    const relative = isAsset ? pathname.slice('/assets/'.length) : pathname.slice(1);
     const file = path.resolve(base, relative);
     if (!file.startsWith(`${base}${path.sep}`)) {
       sendJson(response, 403, { error: '禁止访问。' });
@@ -166,12 +176,12 @@ function createServer({ dataFile = process.env.DATA_FILE || path.join(ROOT, 'dat
         : `W/"${stat.size.toString(16)}-${stat.mtimeMs.toString(16)}"`;
       const headers = {
         'Content-Type': MIME_TYPES[extension] || 'application/octet-stream',
-        'Cache-Control': version && url.searchParams.get('v') === version
+        'Cache-Control': response.getHeader('Cache-Control') || (version && url.searchParams.get('v') === version
           ? 'public, max-age=31536000, immutable'
-          : 'no-cache',
+          : 'no-cache'),
         'ETag': etag,
         'X-Content-Type-Options': 'nosniff',
-        'Referrer-Policy': 'strict-origin-when-cross-origin'
+        'Referrer-Policy': response.getHeader('Referrer-Policy') || 'strict-origin-when-cross-origin'
       };
       const ifNoneMatch = request.headers['if-none-match'];
       if (ifNoneMatch && (ifNoneMatch.trim() === '*' || ifNoneMatch.split(',').some((tag) =>
@@ -191,9 +201,10 @@ function createServer({ dataFile = process.env.DATA_FILE || path.join(ROOT, 'dat
     }
   }
 
-  return http.createServer(async (request, response) => {
-    const url = new URL(request.url, 'http://localhost');
+  const server = http.createServer(async (request, response) => {
     try {
+      const url = new URL(request.url, 'http://localhost');
+      if (await accounts.handle(request, response, url)) return;
       if (url.pathname.startsWith('/api/')) {
         if (await handleApi(request, response, url)) return;
         sendJson(response, 404, { error: '接口不存在。' });
@@ -208,6 +219,8 @@ function createServer({ dataFile = process.env.DATA_FILE || path.join(ROOT, 'dat
       sendJson(response, error.status || 500, { error: error.status ? error.message : '服务器暂时开了个小差。' });
     }
   });
+  server.on('close', () => accounts.close());
+  return server;
 }
 
 if (require.main === module) {
