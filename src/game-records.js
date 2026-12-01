@@ -86,7 +86,7 @@ async function handleGameApi({ request, response, url, store, client, readJson, 
       WHERE game_id = ? AND season = ? ORDER BY rating DESC, played DESC, user_id LIMIT 100`, client.id, season);
     send(response, 200, ladder ? {
       initialRating: initialRating(client.id, season), season,
-      players: players.map(({ userId, username, rating }) => ({ userId, username, rating }))
+      players: players.map(({ userId, username, rating, played, wins }) => ({ userId, username, rating, games: played, wins }))
     } : { season, players });
     return;
   }

@@ -356,7 +356,10 @@ test('game results are atomic, idempotent, isolated by game and season, and visi
     assert.equal((await backend('/api/game/bigarm/matches', bad)).status, 400);
     assert.equal(store.get('SELECT COUNT(*) AS count FROM matches').count, 1);
     const leaderboard = await (await backend('/api/game/bigarm/leaderboard?season=2026-s1')).json();
-    assert.equal(leaderboard.players[0].userId, first.user.id);
+    assert.deepEqual(leaderboard, { season: '2026-s1', players: [
+      { userId: first.user.id, username: first.user.username, rating: 1025, played: 1, wins: 1, losses: 0, draws: 0 },
+      { userId: second.user.id, username: second.user.username, rating: 975, played: 1, wins: 0, losses: 1, draws: 0 }
+    ] });
     const empty = await (await backend('/api/game/zaizai/leaderboard', undefined, 'zaizai')).json();
     assert.deepEqual(empty.players, []);
     const account = await (await player.request('/api/auth/account')).json();
@@ -389,6 +392,9 @@ test('Zaizai alltime uses 1200 throughout and preserves idempotency, other seaso
     const firstPost = await call('matches', zero);
     assert.equal(firstPost.status, 201);
     assert.equal((await firstPost.json()).players[0].ratingAfter, 1200);
+    assert.deepEqual(await (await call(board)).json(), { initialRating: 1200, season: 'alltime', players: [
+      { userId: first.id, username: first.username, rating: 1200, games: 1, wins: 0 }
+    ] });
     await check(a, first, 1200, [{ season: 'alltime', rating: 1200 }]);
     const match = { matchId: 'rated', players: [
       { userId: first.id, outcome: 'win', ratingDelta: 16 },
@@ -404,13 +410,25 @@ test('Zaizai alltime uses 1200 throughout and preserves idempotency, other seaso
     await check(a, first, 1216, [{ season: 'alltime', rating: 1216 }]);
     await check(b, second, 1184, [{ season: 'alltime', rating: 1184 }]);
     assert.deepEqual(await (await call(board)).json(), { initialRating: 1200, season: 'alltime', players: [
-      { userId: first.id, username: first.username, rating: 1216 },
-      { userId: second.id, username: second.username, rating: 1184 }
+      { userId: first.id, username: first.username, rating: 1216, games: 2, wins: 1 },
+      { userId: second.id, username: second.username, rating: 1184, games: 1, wins: 0 }
+    ] });
+    for (const matchId of ['zero-win-1', 'zero-win-2']) {
+      const response = await call('matches', { matchId, players: [{ userId: second.id, outcome: 'win', ratingDelta: 0 }] });
+      assert.equal(response.status, 201);
+    }
+    // More games and wins cannot outrank a higher rating.
+    assert.deepEqual(await (await call(board)).json(), { initialRating: 1200, season: 'alltime', players: [
+      { userId: first.id, username: first.username, rating: 1216, games: 2, wins: 1 },
+      { userId: second.id, username: second.username, rating: 1184, games: 3, wins: 2 }
     ] });
     const otherSeason = await call('matches', { ...zero, matchId: 'season', season: 's1' });
     const otherGame = await backend('/api/game/bigarm/matches', zero);
     assert.equal((await otherSeason.json()).players[0].ratingAfter, 1000);
     assert.equal((await otherGame.json()).players[0].ratingAfter, 1000);
+    assert.deepEqual(await (await call('leaderboard?season=s1')).json(), { season: 's1', players: [
+      { userId: first.id, username: first.username, rating: 1000, played: 1, wins: 0, losses: 0, draws: 1 }
+    ] });
     for (const [id, delta] of [['lower', -1000], ['floor', -1000]]) {
       const res = await call('matches', { matchId: id, players: [{ userId: second.id, outcome: 'loss', ratingDelta: delta }] });
       const [row] = (await res.json()).players;
