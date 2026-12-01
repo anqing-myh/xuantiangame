@@ -8,7 +8,8 @@ const { createServer } = require('../src/server');
 async function withServer(run) {
   const directory = await fs.mkdtemp(path.join(os.tmpdir(), 'xuantiangame-'));
   const server = createServer({ dataFile: path.join(directory, 'reactions.json'), accountOptions: {
-    filename: path.join(directory, 'accounts.sqlite'), origin: 'http://127.0.0.1:3000', production: false, trustProxy: false
+    filename: path.join(directory, 'accounts.sqlite'), origin: 'http://127.0.0.1:3000', production: false, trustProxy: false,
+    profileFiles: {}
   } });
   await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
   const baseUrl = `http://127.0.0.1:${server.address().port}`;

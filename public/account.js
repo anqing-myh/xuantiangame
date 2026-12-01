@@ -110,17 +110,130 @@ function textElement(tag, text, className) {
   return element;
 }
 
+const gameTime = new Intl.DateTimeFormat('zh-CN', { timeZone: 'Asia/Shanghai', dateStyle: 'medium', timeStyle: 'short' });
+const outcomes = { win: '胜利', loss: '失败', draw: '平局' };
+
+function outcomeClass(outcome) {
+  return outcome === 'win' ? 'game-win' : outcome === 'loss' ? 'game-loss' : '';
+}
+
+function gameMatch(match, grouped) {
+  const row = document.createElement('li');
+  row.append(textElement('strong', outcomes[match.outcome] || '未知结果', outcomeClass(match.outcome)), ' · ',
+    grouped ? `第 ${match.gameNumber} 小局` : `${match.roomName} · 第 ${match.gameNumber} 局`);
+  row.append(textElement('small', `${gameTime.format(match.endedAt)} · ${match.rounds} 回合` +
+    (match.winnerName ? ` · 胜者：${match.winnerName}` : '')));
+  if (match.participants?.length) {
+    row.append(textElement('small', '结算生命：' + match.participants.map((player) => `${player.name} ${player.hp}`).join('、')));
+  }
+  return row;
+}
+
+function roomVisit(visit) {
+  const row = document.createElement('li');
+  const details = document.createElement('details');
+  const summary = document.createElement('summary');
+  summary.append(textElement('strong', visit.roomName), ` · ${visit.games} 局 · `,
+    textElement('span', `${visit.wins} 胜`, 'game-win'), ' / ',
+    textElement('span', `${visit.losses} 负`, 'game-loss'), ` / ${visit.draws} 平`);
+  const exited = visit.exitedAt != null ? gameTime.format(visit.exitedAt) : visit.interrupted ? '未记录' : '仍在房间';
+  summary.append(textElement('small', `进入：${gameTime.format(visit.enteredAt)} · 退出：${exited}`));
+  details.append(summary);
+  row.append(details);
+  if (!visit.games) {
+    details.append(textElement('p', '此次进房没有已结算的小局。'));
+    return row;
+  }
+  const list = textElement('ul', '', 'account-history visit-matches');
+  const feedback = textElement('p', '');
+  feedback.setAttribute('role', 'status');
+  const more = textElement('button', '加载更多小局', 'account-button secondary');
+  more.type = 'button';
+  more.hidden = true;
+  let page = 0;
+  async function load() {
+    if (more.disabled) return;
+    more.disabled = true;
+    feedback.textContent = '正在读取小局…';
+    try {
+      const result = await api(`/api/auth/account/zaizai/visits/${encodeURIComponent(visit.id)}?page=${page}`);
+      list.append(...result.matches.map((match) => gameMatch(match, true)));
+      page += 1;
+      feedback.textContent = list.childElementCount ? '' : '此次进房没有已结算的小局。';
+      more.textContent = '加载更多小局';
+      more.hidden = !result.hasMore;
+    } catch (error) {
+      feedback.textContent = error.message || '小局暂不可用，请稍后重试。';
+      more.textContent = '重试';
+      more.hidden = false;
+    } finally {
+      more.disabled = false;
+    }
+  }
+  details.addEventListener('toggle', () => { if (details.open && page === 0) void load(); });
+  more.addEventListener('click', load);
+  details.append(list, feedback, more);
+  return row;
+}
+
+function gameProfileCard(game) {
+  const card = textElement('article', '', 'account-profile game-profile');
+  card.append(textElement('h3', game.name));
+  if (!game.available) {
+    card.append(textElement('p', '战绩暂不可用，请稍后刷新。'));
+    return card;
+  }
+  card.append(textElement('p', `累计登录：${game.loginDays} 天 · 天梯：待开放 · 成就：待开放`));
+  const modeLabel = textElement('label', '对局模式：', 'game-mode');
+  const modeSelect = document.createElement('select');
+  for (const mode of game.modes) {
+    modeSelect.append(new Option(mode.available ? mode.name : `${mode.name}（待开放）`, mode.id));
+  }
+  modeLabel.append(modeSelect);
+  const records = document.createElement('div');
+  const room = document.createElement('div');
+  const mode = game.modes.find((entry) => entry.id === 'room');
+  const totals = document.createElement('p');
+  totals.append(`总场次 ${mode.games} · `, textElement('span', `${mode.wins} 胜`, 'game-win'), ' / ',
+    textElement('span', `${mode.losses} 负`, 'game-loss'), ` / ${mode.draws} 平`);
+  room.append(totals);
+  const entries = game.id === 'zaizai' ? game.visits.map(roomVisit) : game.matches.map((match) => gameMatch(match, false));
+  if (entries.length) {
+    const list = textElement('ul', '', 'account-history');
+    list.append(...entries);
+    room.append(textElement('h4', game.id === 'zaizai' ? '最近进房' : '最近对局'), list);
+  } else {
+    room.append(textElement('p', game.id === 'zaizai' ? '还没有进房记录。' : '还没有对局记录。'));
+  }
+  const pending = textElement('p', '此模式待开放。');
+  pending.hidden = true;
+  modeSelect.addEventListener('change', () => {
+    room.hidden = modeSelect.value !== 'room';
+    pending.hidden = !room.hidden;
+  });
+  records.append(room, pending);
+  card.append(modeLabel, records);
+  return card;
+}
+
 async function showAccount() {
   const data = await api('/api/auth/account');
   title.textContent = '我的账号';
-  description.textContent = '你的游戏战绩和天梯分数，会在游戏接入账号服务后显示。';
+  description.textContent = '查看你的游戏战绩和登录记录，管理账号安全。';
   content.innerHTML = `
     <section class="account-panel account-welcome">
       <div><h2 id="username"></h2><p id="joined"></p></div>
       <div class="account-actions"><button class="account-button secondary" id="logout">退出登录</button><button class="account-button secondary" id="logout-all">退出所有设备和游戏</button></div>
     </section>
-    <section class="account-panel"><h2>游戏战绩与天梯</h2><div class="account-profiles" id="profiles"></div></section>
-    <section class="account-panel"><h2>最近对局</h2><ul class="account-history" id="history"></ul></section>
+    <section class="account-panel"><h2>游戏战绩</h2><div class="game-profiles" id="game-profiles"></div></section>
+    <section class="account-panel">
+      <details class="legacy-history">
+        <summary>主站历史战绩</summary>
+        <p>以下来自主站账号库，部分记录可能与上方重复，不计入游戏战绩统计。</p>
+        <div class="account-profiles" id="profiles"></div>
+        <h3>主站最近对局</h3><ul class="account-history" id="history"></ul>
+      </details>
+    </section>
     <div class="account-security">
       <section class="account-panel">
         <h2>修改密码</h2>
@@ -143,8 +256,9 @@ async function showAccount() {
     </div>`;
   document.querySelector('#username').textContent = data.user.username;
   document.querySelector('#joined').textContent = `加入于 ${new Date(data.user.createdAt).toLocaleDateString('zh-CN')}`;
+  document.querySelector('#game-profiles').append(...data.gameProfiles.map(gameProfileCard));
   const profiles = document.querySelector('#profiles');
-  if (!data.profiles.length) profiles.append(textElement('p', '还没有已关联的游戏战绩。登录接入账号服务的游戏并完成对局后，战绩会显示在这里。'));
+  if (!data.profiles.length) profiles.append(textElement('p', '主站没有赛季战绩。'));
   for (const profile of data.profiles) {
     const card = document.createElement('article');
     card.className = 'account-profile';
@@ -154,9 +268,10 @@ async function showAccount() {
   }
   const history = document.querySelector('#history');
   if (!data.matches.length) history.append(textElement('li', '还没有对局记录。'));
-  const outcomes = { win: '胜利', loss: '失利', draw: '平局' };
   for (const match of data.matches) {
-    const item = textElement('li', `${match.game_name} · ${outcomes[match.outcome]} · ${match.rating_delta >= 0 ? '+' : ''}${match.rating_delta} 分`);
+    const item = document.createElement('li');
+    item.append(`${match.game_name} · `, textElement('strong', outcomes[match.outcome], outcomeClass(match.outcome)),
+      ` · ${match.rating_delta >= 0 ? '+' : ''}${match.rating_delta} 分`);
     item.append(textElement('small', `${new Date(match.created_at).toLocaleString('zh-CN')} · ${match.season} · 对局 ${match.match_id}`));
     history.append(item);
   }

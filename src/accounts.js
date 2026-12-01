@@ -1,6 +1,7 @@
 const { randomUUID, createHash } = require('node:crypto');
 const { openAccountStore } = require('./account-store');
 const security = require('./account-security');
+const { gameProfiles, zaizaiVisit } = require('./game-profiles');
 
 const DAY = 86_400_000;
 const GAME_NAMES = { zaizai: '仔仔', bigarm: '大臂', lastdawn: '末日黎明' };
@@ -34,7 +35,7 @@ function publicUser(user) {
   return { id: user.id, username: user.username, createdAt: user.created_at };
 }
 
-function createAccounts({ filename, origin, production = false, trustProxy = false, now = Date.now }) {
+function createAccounts({ filename, origin, production = false, trustProxy = false, now = Date.now, profileFiles = {} }) {
   const publicOrigin = new URL(origin).origin;
   const secure = publicOrigin.startsWith('https://');
   if (production && !secure) throw new Error('PUBLIC_ORIGIN must use HTTPS in production');
@@ -168,7 +169,20 @@ function createAccounts({ filename, origin, production = false, trustProxy = fal
       const matches = store.all(`SELECT results.*, matches.season, matches.created_at, clients.name AS game_name
         FROM results JOIN matches USING(game_id, match_id) JOIN clients ON clients.id = results.game_id
         WHERE results.user_id = ? ORDER BY matches.created_at DESC, results.match_id DESC LIMIT 20`, user.id);
-      send(response, 200, { user: publicUser(user), profiles, matches: matches.map((match) => ({ ...match, details: JSON.parse(match.details) })) });
+      send(response, 200, { user: publicUser(user), gameProfiles: gameProfiles(profileFiles, user.id), profiles,
+        matches: matches.map((match) => ({ ...match, details: JSON.parse(match.details) })) });
+      return;
+    }
+    if (request.method === 'GET' && route.startsWith('/api/auth/account/zaizai/visits/')) {
+      const user = requireSession(request);
+      const visitId = route.slice('/api/auth/account/zaizai/visits/'.length);
+      const page = url.searchParams.get('page') ?? '0';
+      if (!/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(visitId)) security.fail(404, '没有找到这条进房记录。');
+      if (!/^\d{1,4}$/.test(page)) security.fail(400, '页码无效。');
+      const result = zaizaiVisit(profileFiles, user.id, visitId, Number(page));
+      if (result === undefined) security.fail(503, '仔仔战绩暂不可用，请稍后重试。');
+      if (result === null) security.fail(404, '没有找到这条进房记录。');
+      send(response, 200, result);
       return;
     }
     if (request.method !== 'POST') security.fail(404, '接口不存在。');

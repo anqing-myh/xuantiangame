@@ -3,7 +3,8 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs/promises');
 const path = require('node:path');
 const os = require('node:os');
-const { createHash, randomBytes } = require('node:crypto');
+const { createHash, randomBytes, randomUUID } = require('node:crypto');
+const { DatabaseSync } = require('node:sqlite');
 const { createServer } = require('../src/server');
 const { openAccountStore } = require('../src/account-store');
 const { digest } = require('../src/account-security');
@@ -28,7 +29,7 @@ async function withAccounts(run, options = {}) {
   let base;
   async function start() {
     server = createServer({ dataFile: path.join(directory, 'reactions.json'), accountOptions: {
-      filename, origin: ORIGIN, now: () => clock, production: false, trustProxy: false, ...options
+      filename, origin: ORIGIN, now: () => clock, production: false, trustProxy: false, profileFiles: {}, ...options
     } });
     await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
     base = `http://127.0.0.1:${server.address().port}`;
@@ -105,6 +106,98 @@ async function withAccounts(run, options = {}) {
     await fs.rm(directory, { recursive: true, force: true });
   }
 }
+
+function gameFixture(filename) {
+  const db = new DatabaseSync(filename);
+  db.exec(`
+    CREATE TABLE login_days (user_id TEXT, day TEXT, PRIMARY KEY (user_id, day));
+    CREATE TABLE room_visits (id TEXT PRIMARY KEY, user_id TEXT, room_id TEXT, room_name TEXT,
+      entered_at INTEGER, exited_at INTEGER, interrupted INTEGER NOT NULL DEFAULT 0);
+    CREATE TABLE match_results (user_id TEXT, match_id TEXT, mode TEXT, visit_id TEXT, room_name TEXT,
+      game_number INTEGER, rounds INTEGER, outcome TEXT, winner_name TEXT, ended_at INTEGER, participants TEXT,
+      PRIMARY KEY (user_id, match_id));
+  `);
+  return db;
+}
+
+test('account uses the signed-in UUID for live game stats, keeps central history separate and scopes paged room details', async () => {
+  const profileFiles = {};
+  await withAccounts(async ({ browser, backend, filename }) => {
+    const player = browser();
+    const other = browser();
+    const { user } = await player.register('第一玩家');
+    const { user: stranger } = await other.register('第二玩家');
+    const visitId = randomUUID();
+    const otherVisit = randomUUID();
+    profileFiles.zaizai = path.join(path.dirname(filename), 'zaizai.sqlite');
+    profileFiles.bigarm = path.join(path.dirname(filename), 'bigarm.sqlite');
+    const zaizai = gameFixture(profileFiles.zaizai);
+    const bigarm = gameFixture(profileFiles.bigarm);
+    try {
+      const day = zaizai.prepare('INSERT INTO login_days VALUES (?, ?)');
+      day.run(user.id, '2026-12-01');
+      day.run(user.id, '2026-12-02');
+      day.run(stranger.id, '2026-12-01');
+      const visit = zaizai.prepare('INSERT INTO room_visits VALUES (?, ?, ?, ?, ?, ?, ?)');
+      visit.run(visitId, user.id, 'room', '自己的房间', 10, 90, 0);
+      visit.run(otherVisit, stranger.id, 'private', '其他房间', 11, null, 0);
+      const match = zaizai.prepare("INSERT INTO match_results VALUES (?, ?, ?, ?, ?, ?, 8, ?, ?, ?, ?)");
+      for (let i = 1; i <= 31; i++) match.run(user.id, 'small-' + i, 'room', visitId,
+        '自己的房间', i, i === 1 ? 'loss' : i === 2 ? 'draw' : 'win', null, 20 + i, '[{"name":"玩家","hp":2}]');
+      match.run(stranger.id, 'private', 'room', visitId, '其他房间', 32, 'win', null, 99, '[]');
+      match.run(user.id, 'other-mode', 'matching', null, '匹配', 1, 'win', null, 99, '[]');
+      bigarm.prepare('INSERT INTO login_days VALUES (?, ?)').run(user.id, '2026-12-01');
+      bigarm.prepare("INSERT INTO match_results VALUES (?, ?, 'room', NULL, ?, 1, 8, 'win', ?, 55, '[]')")
+        .run(user.id, 'same-match', '大臂房间', '第一玩家');
+    } finally {
+      zaizai.close();
+      bigarm.close();
+    }
+
+    const legacy = await backend('/api/game/bigarm/matches', {
+      matchId: 'same-match', players: [{ userId: user.id, outcome: 'win', ratingDelta: 25 }]
+    });
+    assert.equal(legacy.status, 201);
+    const response = await player.request('/api/auth/account?userId=' + stranger.id);
+    assert.equal(response.status, 200);
+    assert.equal(response.headers.get('cache-control'), 'no-store');
+    const account = await response.json();
+    const [zaizaiProfile, bigarmProfile] = account.gameProfiles;
+    assert.equal(zaizaiProfile.loginDays, 2);
+    assert.deepEqual(zaizaiProfile.modes, [
+      { id: 'room', name: '好友房间', available: true, mode: 'room', games: 31, wins: 29, losses: 1, draws: 1 },
+      { id: 'matching', name: '匹配', available: false, mode: 'matching', games: 1, wins: 1, losses: 0, draws: 0 }
+    ]);
+    assert.deepEqual(zaizaiProfile.visits, [
+      { id: visitId, roomName: '自己的房间', enteredAt: 10, exitedAt: 90, interrupted: 0, games: 31, wins: 29, losses: 1, draws: 1 }
+    ]);
+    assert.equal(bigarmProfile.loginDays, 1);
+    assert.equal(bigarmProfile.matches[0].id, 'same-match');
+    assert.equal(bigarmProfile.modes[0].games, 1);
+    assert.equal(account.matches[0].match_id, 'same-match');
+    assert.equal(account.profiles[0].rating, 1025);
+
+    const detail = '/api/auth/account/zaizai/visits/' + visitId;
+    assert.equal((await browser().request(detail)).status, 401);
+    assert.equal((await other.request(detail + '?userId=' + user.id)).status, 404);
+    assert.equal((await player.request(detail + '?page=-1')).status, 400);
+    const first = await (await player.request(detail)).json();
+    assert.deepEqual(first.matches.map((entry) => entry.gameNumber), Array.from({ length: 30 }, (_, i) => 31 - i));
+    assert.deepEqual(first.matches[0].participants, [{ name: '玩家', hp: 2 }]);
+    assert.equal(first.hasMore, true);
+    const second = await (await player.request(detail + '?page=1')).json();
+    assert.deepEqual(second.matches.map((entry) => entry.gameNumber), [1]);
+    assert.equal(second.hasMore, false);
+
+    profileFiles.zaizai = path.join(path.dirname(filename), 'missing.sqlite');
+    const partial = await (await player.request('/api/auth/account')).json();
+    assert.deepEqual(partial.gameProfiles[0], { id: 'zaizai', name: '仔仔', available: false });
+    assert.deepEqual(partial.gameProfiles[1], bigarmProfile);
+    assert.deepEqual(partial.matches, account.matches);
+    assert.equal((await player.request(detail)).status, 503);
+    await assert.rejects(fs.stat(profileFiles.zaizai), { code: 'ENOENT' });
+  }, { profileFiles });
+});
 
 test('Chinese registration hashes credentials, persists login across restarts and rejects normalized duplicate names', async () => {
   await withAccounts(async ({ browser, store, restart }) => {

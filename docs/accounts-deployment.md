@@ -72,6 +72,40 @@ runuser -u www -- env AUTH_DB_FILE=/www/wwwroot/xuantiangongzuozhan-data/account
 
 轮换会撤销该游戏既有授权码和令牌，需要同步更新游戏后端的秘密。通过 `client:disable bigarm` 可以关闭该游戏接入。三个客户端独立配置，创建和轮换不需要重启账号中心。
 
+## 主站个人页读取游戏战绩
+
+主站只读打开仔仔和大臂各自的个人页数据库。默认路径如下，已有同一路径的部署不需要增加环境变量。
+
+| 游戏 | 默认路径 | 路径覆盖变量 |
+| --- | --- | --- |
+| 仔仔 | `/var/lib/xuantian-games/zaizai-outbox/profiles.sqlite` | `ZAIZAI_PROFILE_DB_FILE` |
+| 大臂 | `/var/lib/xuantian-games/bigarm-outbox/profiles.sqlite` | `BIGARM_PROFILE_DB_FILE` |
+
+如果路径不同，将对应变量加到 `accounts.conf`，再执行 `systemctl daemon-reload` 并重启主站。默认部署无需修改 Nginx 或重新登记游戏客户端。部署后可在宝塔终端用主站运行用户核对两个库：
+
+```bash
+runuser -u www -- /www/server/nodejs/v26.13.1/bin/node -e '
+const { DatabaseSync } = require("node:sqlite");
+for (const filename of process.argv.slice(1)) {
+  try {
+    const db = new DatabaseSync(filename, { readOnly: true });
+    try {
+      for (const table of ["login_days", "match_results", "room_visits"]) {
+        db.prepare("SELECT 1 FROM " + table + " LIMIT 1").get();
+      }
+      console.log(filename + ": 可读");
+    } finally { db.close(); }
+  } catch (error) {
+    console.error(filename + ": " + error.message);
+    process.exitCode = 1;
+  }
+}' /var/lib/xuantian-games/zaizai-outbox/profiles.sqlite /var/lib/xuantian-games/bigarm-outbox/profiles.sqlite
+```
+
+若检查失败，先确认游戏已创建数据库，再用 `namei -l <数据库路径>` 查看目录和文件权限。主站用户需能穿过各级目录并读取该文件；若库启用了 WAL，还需能读取对应的 SQLite 辅助文件。权限应只授予主站运行用户，避免把游戏目录或数据库对所有用户开放。
+
+登录主站 `/account` 后用同一账号与各游戏的个人页对照。两个游戏各自统计登录天数、胜负平；仔仔可展开进房小局，大臂直接显示最近对局。主站账号库中的数据仍可在「主站历史战绩」查看，可能包含已在游戏页显示的对局，不计入游戏统计。单个游戏库不可读时只影响该游戏卡片。
+
 ## 备份与恢复
 
 线上运行期间用 SQLite 备份 API 创建一致性快照，每次选择一个新文件名：

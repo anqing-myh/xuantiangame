@@ -3,6 +3,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const { createHash } = require('node:crypto');
 const { createAccounts } = require('./accounts');
+const { configuredProfileFiles } = require('./game-profiles');
 
 const ROOT = path.resolve(__dirname, '..');
 const PUBLIC = path.join(ROOT, 'public');
@@ -26,6 +27,7 @@ function createServer({ dataFile = process.env.DATA_FILE || path.join(ROOT, 'dat
       ? 'https://www.xuantiangame.com' : `http://127.0.0.1:${process.env.PORT || 3000}`),
     production: process.env.NODE_ENV === 'production',
     trustProxy: process.env.TRUST_PROXY === '1',
+    profileFiles: configuredProfileFiles(),
     ...accountOptions
   });
   const limits = new Map();
