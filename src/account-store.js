@@ -1,11 +1,12 @@
 const fs = require('node:fs');
 const path = require('node:path');
 const { DatabaseSync } = require('node:sqlite');
+const { migrateZaizaiLadder } = require('./game-rating');
 
 function openAccountStore(filename) {
   fs.mkdirSync(path.dirname(filename), { recursive: true, mode: 0o700 });
   const db = new DatabaseSync(filename);
-  if (db.prepare('PRAGMA user_version').get().user_version > 1) {
+  if (db.prepare('PRAGMA user_version').get().user_version > 2) {
     db.close();
     throw new Error('Account database schema is newer than this server version');
   }
@@ -72,12 +73,13 @@ function openAccountStore(filename) {
     CREATE TABLE IF NOT EXISTS rate_limits (
       key TEXT PRIMARY KEY, started_at INTEGER NOT NULL, count INTEGER NOT NULL
     );
-    PRAGMA user_version = 1;
   `);
+  const zaizaiLadderReady = migrateZaizaiLadder(db);
 
   let lastCleanup = 0;
   return {
     db,
+    zaizaiLadderReady,
     get(sql, ...parameters) { return db.prepare(sql).get(...parameters); },
     all(sql, ...parameters) { return db.prepare(sql).all(...parameters); },
     run(sql, ...parameters) { return db.prepare(sql).run(...parameters); },

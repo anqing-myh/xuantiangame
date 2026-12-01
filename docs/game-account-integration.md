@@ -112,7 +112,7 @@ const tokens = await response.json();
 
 每次包含 1–32 位已注册玩家，outcome 为 `win` / `loss` / `draw`，ratingDelta 是 -1000 至 1000 的整数，不参与天梯的对局可填 0。details 是每人最多 2 KB 的 JSON 对象，整个请求最多 64 KB。
 
-每位玩家在每个游戏、每个赛季的初始分为 1000，最低为 0。返回的实际 `ratingDelta` 反映最低分截断，`ratingAfter` 是结算后的分数。计分公式由游戏后端决定，中心不预设 Elo、段位或零和规则。
+仔仔 `alltime` 初始分为 1200，其他游戏和赛季仍为 1000，最低为 0。返回的实际 `ratingDelta` 反映最低分截断，`ratingAfter` 是结算后的分数。计分公式由游戏后端决定。仔仔以单实例、单一写入方运行，开局读取主站当前分数，结算扣分不穿过 0。
 
 首次成功返回 201，相同内容的重复提交返回 200 和 `duplicate: true`，不重复加分；相同 matchId 的内容不同返回 409。对局、全部玩家结果和分数在单个事务中提交。网络失败时保留原 matchId 和原内容重试；游戏后端可建立持久化待上报队列，避免中心暂时不可用导致战绩遗失。
 
@@ -123,7 +123,14 @@ const tokens = await response.json();
 | `GET /api/game/bigarm/players/<userId>` | 用户基本信息与该游戏各赛季战绩、分数 |
 | `GET /api/game/bigarm/leaderboard?season=2026-s1` | 该赛季按分数排序的前 100 位玩家 |
 
-`/account` 展示本人所有游戏赛季资料及最近 20 条对局。只有本人能通过主站接口读取自己的账号概览，游戏后端的查询范围限于本游戏。
+仔仔使用以下两个接口，均使用游戏后端的 Basic 凭据：
+
+- `GET /api/game/zaizai/players/<id>`：返回 `{"initialRating":1200,"user":{"id":"<id>"},"seasons":[{"season":"alltime","rating":1216}]}`。已知账号尚无记录时仍返回 200，缺少 `alltime` 项表示使用初始分，不创建赛季资料。未知账号返回 404。
+- `GET /api/game/zaizai/leaderboard?season=alltime`：返回 `{"initialRating":1200,"season":"alltime","players":[{"userId":"<id>","username":"玩家","rating":1216}]}`。中心按分数降序选出前 100 名；无榜单数据时返回空数组。
+
+若旧数据需核查，仔仔天梯接口和新非零上报返回 503；零分上报和已接收对局的幂等重试照常处理。成功迁移后旧对局的结算快照不变，重放只返回原结算，不再次加分。仔仔端在天梯不可用时继续普通对局，不显示替代分数，也不生成 Elo 变化。
+
+`/account` 展示本人在两个游戏库里的战绩，仔仔天梯分数从主站账号库读取，与游戏后端查询一致。游戏后端的查询范围限于本游戏。
 
 ## 接入验证
 

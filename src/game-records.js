@@ -1,4 +1,9 @@
 const { fail, digest } = require('./account-security');
+const { initialRating, isZaizaiLadder } = require('./game-rating');
+
+function requireZaizaiLadder(store) {
+  if (!store.zaizaiLadderReady) fail(503, '仔仔天梯暂不可用。');
+}
 
 function seasonName(value = 'alltime') {
   if (typeof value !== 'string' || !/^[a-zA-Z0-9_-]{1,40}$/.test(value)) fail(400, '赛季标识无效。');
@@ -43,13 +48,16 @@ async function handleGameApi({ request, response, url, store, client, readJson, 
         if (existing.payload_hash !== hash) fail(409, '该对局编号已存在，内容与本次提交不一致。');
         return { duplicate: true };
       }
+      const ladder = isZaizaiLadder(client.id, input.season);
+      if (ladder && input.players.some((player) => player.ratingDelta !== 0)) requireZaizaiLadder(store);
+      const base = ladder && !store.zaizaiLadderReady ? 1000 : initialRating(client.id, input.season);
       for (const player of input.players) {
         if (!store.get('SELECT id FROM users WHERE id = ?', player.userId)) fail(400, '对局中包含不存在的账号。');
       }
       store.run('INSERT INTO matches VALUES (?, ?, ?, ?, ?)', client.id, input.matchId, input.season, hash, now());
       for (const player of input.players) {
-        store.run(`INSERT INTO profiles (user_id, game_id, season) VALUES (?, ?, ?)
-          ON CONFLICT DO NOTHING`, player.userId, client.id, input.season);
+        store.run(`INSERT INTO profiles (user_id, game_id, season, rating) VALUES (?, ?, ?, ?)
+          ON CONFLICT DO NOTHING`, player.userId, client.id, input.season, base);
         const profile = store.get('SELECT * FROM profiles WHERE user_id = ? AND game_id = ? AND season = ?', player.userId, client.id, input.season);
         const rating = Math.max(0, profile.rating + player.ratingDelta);
         if (rating > 2_000_000_000) fail(400, '天梯分数超出范围。');
@@ -71,10 +79,15 @@ async function handleGameApi({ request, response, url, store, client, readJson, 
   }
   if (request.method === 'GET' && resource === 'leaderboard') {
     const season = seasonName(url.searchParams.get('season') || undefined);
+    const ladder = isZaizaiLadder(client.id, season);
+    if (ladder) requireZaizaiLadder(store);
     const players = store.all(`SELECT profiles.user_id AS userId, users.username, profiles.rating,
       profiles.played, profiles.wins, profiles.losses, profiles.draws FROM profiles JOIN users ON users.id = profiles.user_id
       WHERE game_id = ? AND season = ? ORDER BY rating DESC, played DESC, user_id LIMIT 100`, client.id, season);
-    send(response, 200, { season, players });
+    send(response, 200, ladder ? {
+      initialRating: initialRating(client.id, season), season,
+      players: players.map(({ userId, username, rating }) => ({ userId, username, rating }))
+    } : { season, players });
     return;
   }
   if (request.method === 'GET' && /^players\/[a-f0-9-]{36}$/.test(resource)) {
@@ -82,7 +95,13 @@ async function handleGameApi({ request, response, url, store, client, readJson, 
     const user = store.get('SELECT id, username FROM users WHERE id = ?', userId);
     if (!user) fail(404, '玩家不存在。');
     const profiles = store.all('SELECT season, rating, played, wins, losses, draws FROM profiles WHERE user_id = ? AND game_id = ? ORDER BY season', userId, client.id);
-    send(response, 200, { user, profiles });
+    if (client.id === 'zaizai') {
+      requireZaizaiLadder(store);
+      send(response, 200, { initialRating: initialRating(client.id, 'alltime'), user: { id: user.id },
+        seasons: profiles.map(({ season, rating }) => ({ season, rating })) });
+    } else {
+      send(response, 200, { user, profiles });
+    }
     return;
   }
   fail(404, '接口不存在。');

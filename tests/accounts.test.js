@@ -191,7 +191,7 @@ test('account uses the signed-in UUID for live game stats, keeps central history
 
     profileFiles.zaizai = path.join(path.dirname(filename), 'missing.sqlite');
     const partial = await (await player.request('/api/auth/account')).json();
-    assert.deepEqual(partial.gameProfiles[0], { id: 'zaizai', name: '仔仔', available: false });
+    assert.deepEqual(partial.gameProfiles[0], { id: 'zaizai', name: '仔仔', available: false, ladder: 1200 });
     assert.deepEqual(partial.gameProfiles[1], bigarmProfile);
     assert.deepEqual(partial.matches, account.matches);
     assert.equal((await player.request(detail)).status, 503);
@@ -367,6 +367,122 @@ test('game results are atomic, idempotent, isolated by game and season, and visi
   });
 });
 
+test('Zaizai alltime uses 1200 throughout and preserves idempotency, other seasons and games', async () => {
+  await withAccounts(async ({ browser, backend, store }) => {
+    const a = browser(), b = browser();
+    const { user: first } = await a.register('天梯甲');
+    const { user: second } = await b.register('天梯乙');
+    const call = (route, body) => backend('/api/game/zaizai/' + route, body, 'zaizai');
+    const check = async (browser, user, rating, seasons) => {
+      const player = await call('players/' + user.id);
+      assert.equal(player.status, 200);
+      assert.deepEqual(await player.json(), { initialRating: 1200, user: { id: user.id }, seasons });
+      const account = await (await browser.request('/api/auth/account')).json();
+      assert.equal(account.gameProfiles[0].ladder, rating);
+    };
+    const board = 'leaderboard?season=alltime';
+    await check(a, first, 1200, []);
+    assert.equal(store.get('SELECT COUNT(*) AS count FROM profiles').count, 0);
+    assert.equal((await call('players/' + randomUUID())).status, 404);
+    assert.deepEqual(await (await call(board)).json(), { initialRating: 1200, season: 'alltime', players: [] });
+    const zero = { matchId: 'zero', players: [{ userId: first.id, outcome: 'draw', ratingDelta: 0 }] };
+    const firstPost = await call('matches', zero);
+    assert.equal(firstPost.status, 201);
+    assert.equal((await firstPost.json()).players[0].ratingAfter, 1200);
+    await check(a, first, 1200, [{ season: 'alltime', rating: 1200 }]);
+    const match = { matchId: 'rated', players: [
+      { userId: first.id, outcome: 'win', ratingDelta: 16 },
+      { userId: second.id, outcome: 'loss', ratingDelta: -16 }
+    ] };
+    const rated = await call('matches', match);
+    assert.equal(rated.status, 201);
+    const result = await rated.json();
+    const retry = await call('matches', match);
+    assert.equal(retry.status, 200);
+    assert.deepEqual(await retry.json(), { ...result, duplicate: true });
+    assert.equal((await call('matches', { ...match, players: zero.players })).status, 409);
+    await check(a, first, 1216, [{ season: 'alltime', rating: 1216 }]);
+    await check(b, second, 1184, [{ season: 'alltime', rating: 1184 }]);
+    assert.deepEqual(await (await call(board)).json(), { initialRating: 1200, season: 'alltime', players: [
+      { userId: first.id, username: first.username, rating: 1216 },
+      { userId: second.id, username: second.username, rating: 1184 }
+    ] });
+    const otherSeason = await call('matches', { ...zero, matchId: 'season', season: 's1' });
+    const otherGame = await backend('/api/game/bigarm/matches', zero);
+    assert.equal((await otherSeason.json()).players[0].ratingAfter, 1000);
+    assert.equal((await otherGame.json()).players[0].ratingAfter, 1000);
+    for (const [id, delta] of [['lower', -1000], ['floor', -1000]]) {
+      const res = await call('matches', { matchId: id, players: [{ userId: second.id, outcome: 'loss', ratingDelta: delta }] });
+      const [row] = (await res.json()).players;
+      assert.equal(row.ratingAfter, id === 'lower' ? 184 : 0);
+      assert.equal(row.ratingDelta, id === 'lower' ? -1000 : -184);
+    }
+    assert.equal((await (await b.request('/api/auth/account')).json()).gameProfiles[0].ladder, 0);
+
+    store.transaction(() => {
+      for (let index = 0; index < 101; index += 1) {
+        const id = randomUUID();
+        store.run("INSERT INTO users VALUES (?, ?, ?, '', '', 0)", id, '榜单玩家' + index, 'board-' + index);
+        store.run("INSERT INTO profiles (user_id, game_id, season, rating) VALUES (?, 'zaizai', 'alltime', ?)", id, 100 + index);
+      }
+    });
+    const ranked = (await (await call(board)).json()).players;
+    assert.equal(ranked.length, 100);
+    assert.equal(ranked[0].userId, first.id);
+    assert.deepEqual(ranked.slice(1).map((row) => row.rating), Array.from({ length: 99 }, (_, index) => 200 - index));
+  });
+});
+
+for (const delta of [0, 25]) {
+  test(`Zaizai migration ${delta ? 'blocks on historical nonzero changes' : 'upgrades only zero-only alltime profiles once'}`, async () => {
+    await withAccounts(async ({ browser, backend, store, filename, restart }) => {
+      const player = browser();
+      const { user } = await player.register();
+      store.transaction(() => {
+        store.db.exec('PRAGMA user_version = 1');
+        for (const [game, season, change] of [['zaizai', 'alltime', delta], ['zaizai', 'old', 30], ['bigarm', 'alltime', 40]]) {
+          store.run('INSERT INTO profiles VALUES (?, ?, ?, ?, 1, 1, 0, 0)', user.id, game, season, 1000 + change);
+          store.run('INSERT INTO matches VALUES (?, ?, ?, ?, ?)', game, season, season, 'old-hash', 100);
+          store.run("INSERT INTO results VALUES (?, ?, ?, 'win', ?, ?, '{}')", game, season, user.id, change, 1000 + change);
+        }
+      });
+      const cli = path.resolve(__dirname, '../scripts/manage-auth.js');
+      const options = { env: { ...process.env, AUTH_DB_FILE: filename } };
+      if (delta) {
+        await assert.rejects(runFile(process.execPath, [cli, 'zaizai:check'], options), (error) => {
+          assert.equal(JSON.parse(error.stdout).status, 'blocked');
+          return error.code === 1;
+        });
+      } else {
+        const check = await runFile(process.execPath, [cli, 'zaizai:check'], options);
+        assert.deepEqual(JSON.parse(check.stdout), { status: 'pending', nonzeroResults: 0, unexpectedProfiles: 0 });
+      }
+      assert.equal(store.get('PRAGMA user_version').user_version, 1);
+      await restart();
+      const call = (route, body) => backend('/api/game/zaizai/' + route, body, 'zaizai');
+      const account = await (await player.request('/api/auth/account')).json();
+      assert.equal(account.gameProfiles[0].ladder, delta ? null : 1200);
+      assert.equal((await call('players/' + user.id)).status, delta ? 503 : 200);
+      assert.equal((await call('leaderboard')).status, delta ? 503 : 200);
+      assert.equal((await backend('/api/game/bigarm/leaderboard')).status, 200);
+      const current = () => store.get("SELECT rating, played, wins FROM profiles WHERE game_id = 'zaizai' AND season = 'alltime'");
+      assert.deepEqual(current(), { __proto__: null, rating: delta ? 1025 : 1200, played: 1, wins: 1 });
+      assert.equal(store.get("SELECT rating FROM profiles WHERE game_id = 'zaizai' AND season = 'old'").rating, 1030);
+      assert.equal(store.get("SELECT rating FROM profiles WHERE game_id = 'bigarm'").rating, 1040);
+      assert.equal(store.get("SELECT rating_after FROM results WHERE game_id = 'zaizai' AND match_id = 'alltime'").rating_after, 1000 + delta);
+      const next = { matchId: 'next', players: [{ userId: user.id, outcome: 'win', ratingDelta: 8 }] };
+      assert.equal((await call('matches', next)).status, delta ? 503 : 201);
+      if (delta) {
+        next.players[0].ratingDelta = 0;
+        assert.equal((await call('matches', next)).status, 201);
+      }
+      await restart();
+      assert.equal(current().rating, delta ? 1025 : 1208);
+      assert.equal(store.get('PRAGMA user_version').user_version, delta ? 1 : 2);
+    });
+  });
+}
+
 test('credential throttles survive restart, and account pages have no-store and security headers', async () => {
   await withAccounts(async ({ browser, restart }) => {
     const visitor = browser();
@@ -406,6 +522,23 @@ test('CLI creates independent hashed game credentials, rotates them and produces
       assert.equal(snapshot.get('SELECT username FROM users WHERE id = ?', user.user.id).username, user.user.username);
       assert.equal(snapshot.get('PRAGMA integrity_check').integrity_check, 'ok');
     } finally { snapshot.close(); }
+    for (const [game, variable] of [['zaizai', 'ZAIZAI_PROFILE_DB_FILE'], ['bigarm', 'BIGARM_PROFILE_DB_FILE']]) {
+      const source = path.join(path.dirname(filename), game + '.sqlite');
+      const copy = path.join(path.dirname(filename), game + '.sqlite.backup');
+      const profiles = gameFixture(source);
+      try {
+        profiles.exec('PRAGMA journal_mode = WAL; PRAGMA wal_autocheckpoint = 0');
+        profiles.prepare('INSERT INTO login_days VALUES (?, ?)').run(user.user.id, '2026-12-01');
+        const gameOptions = { env: { ...options.env, [variable]: source } };
+        await runFile(process.execPath, [script, 'backup:profile', game, copy], gameOptions);
+        const saved = new DatabaseSync(copy, { readOnly: true });
+        try {
+          assert.equal(saved.prepare('PRAGMA integrity_check').get().integrity_check, 'ok');
+          assert.equal(saved.prepare('SELECT user_id FROM login_days').get().user_id, user.user.id);
+        } finally { saved.close(); }
+        await assert.rejects(runFile(process.execPath, [script, 'backup:profile', game, source], gameOptions), { code: 1 });
+      } finally { profiles.close(); }
+    }
     await runFile(process.execPath, [script, 'client:disable', 'bigarm'], options);
     assert.equal((await backend('/api/game/bigarm/leaderboard')).status, 401);
   });

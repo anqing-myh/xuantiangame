@@ -2,6 +2,7 @@ const { randomUUID, createHash } = require('node:crypto');
 const { openAccountStore } = require('./account-store');
 const security = require('./account-security');
 const { gameProfiles, zaizaiVisit } = require('./game-profiles');
+const { initialRating } = require('./game-rating');
 
 const DAY = 86_400_000;
 const GAME_NAMES = { zaizai: '仔仔', bigarm: '大臂', lastdawn: '末日黎明' };
@@ -169,7 +170,12 @@ function createAccounts({ filename, origin, production = false, trustProxy = fal
       const matches = store.all(`SELECT results.*, matches.season, matches.created_at, clients.name AS game_name
         FROM results JOIN matches USING(game_id, match_id) JOIN clients ON clients.id = results.game_id
         WHERE results.user_id = ? ORDER BY matches.created_at DESC, results.match_id DESC LIMIT 20`, user.id);
-      send(response, 200, { user: publicUser(user), gameProfiles: gameProfiles(profileFiles, user.id), profiles,
+      const games = gameProfiles(profileFiles, user.id);
+      const zaizai = games.find((game) => game.id === 'zaizai');
+      zaizai.ladder = store.zaizaiLadderReady
+        ? profiles.find((row) => row.game_id === 'zaizai' && row.season === 'alltime')?.rating ?? initialRating('zaizai', 'alltime')
+        : null;
+      send(response, 200, { user: publicUser(user), gameProfiles: games, profiles,
         matches: matches.map((match) => ({ ...match, details: JSON.parse(match.details) })) });
       return;
     }

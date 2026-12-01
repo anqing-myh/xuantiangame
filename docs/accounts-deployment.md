@@ -104,18 +104,40 @@ for (const filename of process.argv.slice(1)) {
 
 若检查失败，先确认游戏已创建数据库，再用 `namei -l <数据库路径>` 查看目录和文件权限。主站用户需能穿过各级目录并读取该文件；若库启用了 WAL，还需能读取对应的 SQLite 辅助文件。权限应只授予主站运行用户，避免把游戏目录或数据库对所有用户开放。
 
-登录主站 `/account` 后用同一账号与各游戏的个人页对照。两个游戏各自统计登录天数、胜负平；仔仔可展开进房小局，大臂直接显示最近对局。游戏卡片的天梯分数显示「待开放」。主站账号库中的旧战绩继续保留，个人页只展示游戏库战绩。单个游戏库不可读时只影响该游戏卡片。
+登录主站 `/account` 后用同一账号与两个游戏各自的 `/profile` 对照。两个游戏从个人页功能上线后各自统计北京时间登录日和胜负平；仔仔可展开进房小局，大臂直接显示最近对局。仔仔天梯分从主站账号库读取，大臂天梯仍显示「待开放」。主站账号库保留旧战绩；旧登录日和进出房时间没有来源，无法补算。仔仔已迁移的旧小局分差为 0，重启导致的未记录退房时间显示为「未记录」。
+
+## 升级仔仔天梯
+
+1. **推送主站前先备份账号库。** 在主站目录用已有的 `backup` 命令创建快照，见下节。保留该快照直到上线验收完成。
+2. 推送并部署主站，启动时会在同一个事务内检查并迁移。只有 `zaizai/alltime` 原为 1000 且无非零上报的资料升到 1200；战绩、历史结算和其他赛季不动。
+3. 在主站目录运行下列命令确认迁移状态。若显示 `blocked`，先核查生产库中仔仔 `alltime` 的非零结算或异常分数，暂不更新仔仔；不要手工覆盖分数或强行更改数据库版本。
+
+   ```bash
+   cd /www/wwwroot/xuantiangame
+   runuser -u www -- env AUTH_DB_FILE=/www/wwwroot/xuantiangongzuozhan-data/accounts.sqlite /www/server/nodejs/v26.13.1/bin/node scripts/manage-auth.js zaizai:check
+   ```
+
+4. 确认状态为 `ready`，并确认下节两个游戏库的快照已创建，再到游戏仓库根目录执行 `bash zaizai/update.sh`。不需要改 Nginx 或轮换客户端密钥。
+5. 用两个测试账号核对仔仔 `/profile`、公开 `/leaderboard` 和主站 `/account`。检查新账号无赛季资料时显示 1200、首次零分上报后仍为 1200、首次非零对局两人的分差与最终分一致。在测试环境用原对局号和原请求再上报一次，确认返回 `duplicate: true` 且分数和场次都未再次变化。游戏排行榜有短时间缓存，可等约 30 秒再核对。
 
 ## 备份与恢复
 
-线上运行期间用 SQLite 备份 API 创建一致性快照，每次选择一个新文件名：
+线上运行期间用 SQLite 备份 API 分别创建三个库的快照。在宝塔 root 终端运行；升级前备份账号库时可先单独运行第一组账号库命令。两个游戏在各自 `XUANTIAN_MATCH_OUTBOX` 目录启动后创建 `profiles.sqlite`，正常更新不会删除它们。若生产路径不同，为下面两条游戏备份命令传入实际的 `ZAIZAI_PROFILE_DB_FILE` 或 `BIGARM_PROFILE_DB_FILE`。
 
 ```bash
-install -d -m 0700 -o www -g www /www/backup/xuantian-accounts
-runuser -u www -- env AUTH_DB_FILE=/www/wwwroot/xuantiangongzuozhan-data/accounts.sqlite /www/server/nodejs/v26.13.1/bin/node scripts/manage-auth.js backup "/www/backup/xuantian-accounts/accounts-$(date +%Y%m%d-%H%M%S).sqlite.backup"
+cd /www/wwwroot/xuantiangame || exit 1
+stamp=$(date +%Y%m%d-%H%M%S)
+node_bin=/www/server/nodejs/v26.13.1/bin/node
+install -d -m 0700 -o www -g www /www/backup/xuantian-accounts /www/backup/xuantian-zaizai /www/backup/xuantian-bigarm || exit 1
+runuser -u www -- env AUTH_DB_FILE=/www/wwwroot/xuantiangongzuozhan-data/accounts.sqlite "$node_bin" scripts/manage-auth.js backup "/www/backup/xuantian-accounts/accounts-$stamp.sqlite.backup" || exit 1
+
+backup_status=0
+runuser -u www -- "$node_bin" scripts/manage-auth.js backup:profile zaizai "/www/backup/xuantian-zaizai/profiles-$stamp.sqlite.backup" || backup_status=1
+runuser -u www -- "$node_bin" scripts/manage-auth.js backup:profile bigarm "/www/backup/xuantian-bigarm/profiles-$stamp.sqlite.backup" || backup_status=1
+exit "$backup_status"
 ```
 
-将该命令加入宝塔定时任务，每天备份，并将快照另存到其他存储位置。原有 `reactions.json` 仍单独备份。SQLite 正在运行时，直接复制主 `.sqlite` 文件可能遗漏 WAL 中的新数据，应使用上述备份命令。
+将上述脚本加入宝塔定时任务，每天备份，并将三份快照一同另存到其他存储位置。各库分别取得一致快照，时间点可能略有差异。原有 `reactions.json` 和游戏待上报队列仍单独备份。SQLite 正在运行时，直接复制主 `.sqlite` 文件可能遗漏 WAL 中的新数据。恢复某个游戏库时，先停止该游戏服务，备份并移走原 `profiles.sqlite` 及其 `-wal`、`-shm` 文件，再将该游戏快照恢复到相同路径，保留原来的所有者和权限。
 
 需要恢复时，先停止主页服务，备份并移走当前 `.sqlite`、`-wal`、`-shm` 三个文件，再将指定快照复制为 `AUTH_DB_FILE` 所指的文件，设置所有者 `www:www`、权限 600，最后启动服务。恢复旧快照也会恢复快照内的旧凭据状态；恢复后应通知用户重新生成恢复码并按需轮换游戏密钥。
 

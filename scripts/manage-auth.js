@@ -1,27 +1,54 @@
 const path = require('node:path');
 const fs = require('node:fs');
-const { backup } = require('node:sqlite');
+const { backup, DatabaseSync } = require('node:sqlite');
 const { openAccountStore } = require('../src/account-store');
 const { token, digest } = require('../src/account-security');
 const { GAME_NAMES } = require('../src/accounts');
+const { configuredProfileFiles } = require('../src/game-profiles');
+const { zaizaiMigrationReview } = require('../src/game-rating');
+
+async function snapshot(filename, output) {
+  if (!output) throw new Error('Specify a new backup destination.');
+  const destination = path.resolve(output);
+  const db = new DatabaseSync(filename, { readOnly: true });
+  try {
+    fs.mkdirSync(path.dirname(destination), { recursive: true, mode: 0o700 });
+    fs.closeSync(fs.openSync(destination, 'wx', 0o600));
+    try {
+      await backup(db, destination);
+    } catch (error) {
+      fs.unlinkSync(destination);
+      throw error;
+    }
+    console.log(`Backup saved to ${destination}`);
+  } finally { db.close(); }
+}
 
 async function main() {
   const [command, id, callback, label] = process.argv.slice(2);
   const filename = process.env.AUTH_DB_FILE || path.join(path.dirname(process.env.DATA_FILE || path.resolve('data/reactions.json')), 'accounts.sqlite');
+  if (command === 'backup') return snapshot(filename, id);
+  if (command === 'backup:profile') {
+    if (id !== 'zaizai' && id !== 'bigarm') throw new Error('Usage: auth:manage backup:profile zaizai|bigarm DESTINATION');
+    return snapshot(configuredProfileFiles()[id], callback);
+  }
+  if (command === 'zaizai:check') {
+    const db = new DatabaseSync(filename, { readOnly: true });
+    try {
+      const version = db.prepare('PRAGMA user_version').get().user_version;
+      const review = version === 2 ? { status: 'ready' } : { status: 'pending', ...zaizaiMigrationReview(db) };
+      if (review.nonzeroResults || review.unexpectedProfiles) {
+        review.status = 'blocked';
+        process.exitCode = 1;
+      }
+      console.log(JSON.stringify(review, null, 2));
+    } finally { db.close(); }
+    return;
+  }
   const store = openAccountStore(filename);
   try {
     if (command === 'clients') {
       console.table(store.all('SELECT id, name, redirect_uri, enabled FROM clients ORDER BY id'));
-      return;
-    }
-    if (command === 'backup') {
-      if (!id) throw new Error('Usage: auth:manage backup /absolute/path/accounts.sqlite.backup');
-      const destination = path.resolve(id);
-      if (destination === path.resolve(filename) || fs.existsSync(destination)) throw new Error('Choose a new backup filename.');
-      fs.mkdirSync(path.dirname(destination), { recursive: true, mode: 0o700 });
-      await backup(store.db, destination);
-      fs.chmodSync(destination, 0o600);
-      console.log(`Backup saved to ${destination}`);
       return;
     }
     if (!id || !/^[a-z][a-z0-9_-]{1,31}$/.test(id)) throw new Error('A valid game ID is required.');
@@ -37,7 +64,7 @@ async function main() {
       return;
     }
     if (command !== 'client:add' && command !== 'client:rotate') {
-      throw new Error('Commands: clients, client:add ID CALLBACK [NAME], client:rotate ID, client:disable ID, backup FILE');
+      throw new Error('Commands: clients, client:add ID CALLBACK [NAME], client:rotate ID, client:disable ID, backup FILE, backup:profile ID FILE, zaizai:check');
     }
     const existing = store.get('SELECT * FROM clients WHERE id = ?', id);
     if (command === 'client:add' && existing) throw new Error('Client already exists. Use client:rotate to rotate its secret.');

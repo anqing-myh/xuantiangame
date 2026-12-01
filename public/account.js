@@ -180,7 +180,8 @@ function gameProfileCard(game) {
   const card = textElement('article', '', 'account-profile game-profile');
   card.append(textElement('h3', game.name));
   const ladder = document.createElement('div');
-  ladder.append(textElement('span', '天梯分数', 'rating-label'), textElement('p', '待开放', 'rating'));
+  const rating = game.id === 'zaizai' ? game.ladder ?? '暂不可用' : '待开放';
+  ladder.append(textElement('span', '天梯分数', 'rating-label'), textElement('p', String(rating), 'rating'));
   card.append(ladder);
   if (!game.available) {
     card.append(textElement('p', '战绩暂不可用，请稍后刷新。'));
