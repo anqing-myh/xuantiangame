@@ -179,11 +179,14 @@ function roomVisit(visit) {
 function gameProfileCard(game) {
   const card = textElement('article', '', 'account-profile game-profile');
   card.append(textElement('h3', game.name));
+  const ladder = document.createElement('div');
+  ladder.append(textElement('span', '天梯分数', 'rating-label'), textElement('p', '待开放', 'rating'));
+  card.append(ladder);
   if (!game.available) {
     card.append(textElement('p', '战绩暂不可用，请稍后刷新。'));
     return card;
   }
-  card.append(textElement('p', `累计登录：${game.loginDays} 天 · 天梯：待开放 · 成就：待开放`));
+  card.append(textElement('p', `累计登录：${game.loginDays} 天 · 成就：待开放`));
   const modeLabel = textElement('label', '对局模式：', 'game-mode');
   const modeSelect = document.createElement('select');
   for (const mode of game.modes) {
@@ -198,10 +201,11 @@ function gameProfileCard(game) {
     textElement('span', `${mode.losses} 负`, 'game-loss'), ` / ${mode.draws} 平`);
   room.append(totals);
   const entries = game.id === 'zaizai' ? game.visits.map(roomVisit) : game.matches.map((match) => gameMatch(match, false));
+  room.append(textElement('h4', '详细记录'));
   if (entries.length) {
     const list = textElement('ul', '', 'account-history');
     list.append(...entries);
-    room.append(textElement('h4', game.id === 'zaizai' ? '最近进房' : '最近对局'), list);
+    room.append(textElement('p', game.id === 'zaizai' ? '最近进房' : '最近对局'), list);
   } else {
     room.append(textElement('p', game.id === 'zaizai' ? '还没有进房记录。' : '还没有对局记录。'));
   }
@@ -226,14 +230,6 @@ async function showAccount() {
       <div class="account-actions"><button class="account-button secondary" id="logout">退出登录</button><button class="account-button secondary" id="logout-all">退出所有设备和游戏</button></div>
     </section>
     <section class="account-panel"><h2>游戏战绩</h2><div class="game-profiles" id="game-profiles"></div></section>
-    <section class="account-panel">
-      <details class="legacy-history">
-        <summary>主站历史战绩</summary>
-        <p>以下来自主站账号库，部分记录可能与上方重复，不计入游戏战绩统计。</p>
-        <div class="account-profiles" id="profiles"></div>
-        <h3>主站最近对局</h3><ul class="account-history" id="history"></ul>
-      </details>
-    </section>
     <div class="account-security">
       <section class="account-panel">
         <h2>修改密码</h2>
@@ -257,24 +253,6 @@ async function showAccount() {
   document.querySelector('#username').textContent = data.user.username;
   document.querySelector('#joined').textContent = `加入于 ${new Date(data.user.createdAt).toLocaleDateString('zh-CN')}`;
   document.querySelector('#game-profiles').append(...data.gameProfiles.map(gameProfileCard));
-  const profiles = document.querySelector('#profiles');
-  if (!data.profiles.length) profiles.append(textElement('p', '主站没有赛季战绩。'));
-  for (const profile of data.profiles) {
-    const card = document.createElement('article');
-    card.className = 'account-profile';
-    card.append(textElement('h3', profile.game_name), textElement('p', `赛季 ${profile.season}`),
-      textElement('p', String(profile.rating), 'rating'), textElement('p', `${profile.played} 场 · ${profile.wins} 胜 / ${profile.losses} 负 / ${profile.draws} 平`));
-    profiles.append(card);
-  }
-  const history = document.querySelector('#history');
-  if (!data.matches.length) history.append(textElement('li', '还没有对局记录。'));
-  for (const match of data.matches) {
-    const item = document.createElement('li');
-    item.append(`${match.game_name} · `, textElement('strong', outcomes[match.outcome], outcomeClass(match.outcome)),
-      ` · ${match.rating_delta >= 0 ? '+' : ''}${match.rating_delta} 分`);
-    item.append(textElement('small', `${new Date(match.created_at).toLocaleString('zh-CN')} · ${match.season} · 对局 ${match.match_id}`));
-    history.append(item);
-  }
   async function logout(endpoint) {
     showMessage('');
     try { await api(endpoint, {}); location.assign('/login'); }
