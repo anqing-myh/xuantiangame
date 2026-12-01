@@ -187,7 +187,15 @@ function gameProfileCard(game) {
     card.append(textElement('p', '战绩暂不可用，请稍后刷新。'));
     return card;
   }
-  card.append(textElement('p', `累计登录：${game.loginDays} 天 · 成就：待开放`));
+  const stats = textElement('p', `累计登录：${game.loginDays} 天 · `);
+  if (game.id !== 'zaizai') {
+    stats.append('成就：待开放');
+  } else if (game.achievementCount == null) {
+    stats.append('成就：暂不可用');
+  } else {
+    stats.append('已完成成就：', textElement('strong', String(game.achievementCount), 'achievement-count'), ' 项');
+  }
+  card.append(stats);
   const modeLabel = textElement('label', '对局模式：', 'game-mode');
   const modeSelect = document.createElement('select');
   for (const mode of game.modes) {

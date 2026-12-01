@@ -56,7 +56,15 @@ function overview(db, game, userId) {
   const matches = game === 'bigarm' ? db.prepare(
     'SELECT ' + MATCH_FIELDS + ' FROM match_results WHERE user_id = ? AND mode = ? ORDER BY ended_at DESC, rowid DESC LIMIT 20'
   ).all(userId, 'room').map(readMatch) : [];
-  return { loginDays, modes, visits, matches };
+  const data = { loginDays, modes, visits, matches };
+  if (game === 'zaizai') {
+    // An older game database can still provide match history before it is upgraded.
+    const hasAchievements = db.prepare("SELECT 1 FROM sqlite_schema WHERE type = 'table' AND name = 'achievements'").get();
+    data.achievementCount = hasAchievements
+      ? db.prepare('SELECT COUNT(*) AS count FROM achievements WHERE user_id = ?').get(userId).count
+      : null;
+  }
+  return data;
 }
 
 function gameProfiles(files, userId) {

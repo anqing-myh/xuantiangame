@@ -135,6 +135,16 @@ test('account uses the signed-in UUID for live game stats, keeps central history
     const bigarm = gameFixture(profileFiles.bigarm);
     try {
       const day = zaizai.prepare('INSERT INTO login_days VALUES (?, ?)');
+      zaizai.exec(`
+        CREATE TABLE achievements (user_id TEXT NOT NULL, achievement_id TEXT NOT NULL, unlocked_at INTEGER NOT NULL,
+          PRIMARY KEY (user_id, achievement_id));
+      `);
+      const earn = zaizai.prepare('INSERT INTO achievements VALUES (?, ?, ?)');
+      earn.run(user.id, 'first-achievement', 20);
+      earn.run(user.id, 'second-achievement', 21);
+      const withoutAchievements = await (await other.request('/api/auth/account')).json();
+      assert.equal(withoutAchievements.gameProfiles[0].achievementCount, 0);
+      earn.run(stranger.id, 'first-achievement', 22);
       day.run(user.id, '2026-12-01');
       day.run(user.id, '2026-12-02');
       day.run(stranger.id, '2026-12-01');
@@ -163,6 +173,9 @@ test('account uses the signed-in UUID for live game stats, keeps central history
     assert.equal(response.headers.get('cache-control'), 'no-store');
     const account = await response.json();
     const [zaizaiProfile, bigarmProfile] = account.gameProfiles;
+    assert.equal(zaizaiProfile.achievementCount, 2);
+    assert.equal(Object.hasOwn(zaizaiProfile, 'achievements'), false);
+    assert.equal(Object.hasOwn(bigarmProfile, 'achievementCount'), false);
     assert.equal(zaizaiProfile.loginDays, 2);
     assert.deepEqual(zaizaiProfile.modes, [
       { id: 'room', name: '好友房间', available: true, mode: 'room', games: 31, wins: 29, losses: 1, draws: 1 },
@@ -188,6 +201,11 @@ test('account uses the signed-in UUID for live game stats, keeps central history
     const second = await (await player.request(detail + '?page=1')).json();
     assert.deepEqual(second.matches.map((entry) => entry.gameNumber), [1]);
     assert.equal(second.hasMore, false);
+
+    const oldSchema = new DatabaseSync(profileFiles.zaizai);
+    try { oldSchema.exec('DROP TABLE achievements'); } finally { oldSchema.close(); }
+    const oldAccount = await (await player.request('/api/auth/account')).json();
+    assert.deepEqual(oldAccount.gameProfiles[0], { ...zaizaiProfile, achievementCount: null });
 
     profileFiles.zaizai = path.join(path.dirname(filename), 'missing.sqlite');
     const partial = await (await player.request('/api/auth/account')).json();

@@ -68,6 +68,7 @@
 .game-mode { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; font-size: 14px; }
 .game-mode select { background: #0b1020; color: var(--ink); border: 1px solid var(--line); padding: 6px; font: inherit; }
 .game-win { color: #ff929c; }
+.achievement-count { color: var(--gold); }
 .game-loss { color: #8bc0ff; }
 .game-profile summary { color: var(--gold); cursor: pointer; }
 .visit-matches { margin: 10px 0 8px 12px; padding-left: 12px; border-left: 1px solid var(--line); }
