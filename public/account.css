@@ -76,6 +76,8 @@
 .account-history li { padding: 13px 0; border-bottom: 1px solid var(--line); font-size: 13px; }
 .account-history li:last-child { border: 0; }
 .account-history small { display: block; color: #aaa6af; margin-top: 4px; }
+.siege-result { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 16px; }
+.siege-result time { color: #b8b4bd; }
 .account-security { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 22px; }
 .account-security .account-panel { margin: 0; }
 .account-footer { padding-top: 20px; }

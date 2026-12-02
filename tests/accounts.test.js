@@ -10,6 +10,7 @@ const { openAccountStore } = require('../src/account-store');
 const { digest } = require('../src/account-security');
 const { promisify } = require('node:util');
 const { execFile } = require('node:child_process');
+const vm = require('node:vm');
 const runFile = promisify(execFile);
 
 const ORIGIN = 'http://account.test';
@@ -21,7 +22,7 @@ async function withAccounts(run, options = {}) {
   const directory = await fs.mkdtemp(path.join(os.tmpdir(), 'xuantian-auth-'));
   const filename = path.join(directory, 'accounts.sqlite');
   const store = openAccountStore(filename);
-  for (const id of ['bigarm', 'zaizai']) {
+  for (const id of ['bigarm', 'zaizai', 'siege']) {
     store.run('INSERT INTO clients VALUES (?, ?, ?, ?, 1)', id, id, digest(SECRET), `https://${id}.xuantiangame.com/auth/callback`);
   }
   let clock = Date.now();
@@ -106,6 +107,102 @@ async function withAccounts(run, options = {}) {
     await fs.rm(directory, { recursive: true, force: true });
   }
 }
+
+test('Siege account profile scopes records, totals and recent matches to the signed-in player and alltime', async () => {
+  await withAccounts(async ({ browser, backend, advance }) => {
+    const first = browser(), second = browser();
+    const { user: a } = await first.register('围城甲');
+    const { user: b } = await second.register('围城乙');
+    const post = (body, game = 'siege') => backend('/api/game/' + game + '/matches', body, game);
+    const profile = async (viewer, query = '') => {
+      const response = await viewer.request('/api/auth/account' + query);
+      assert.equal(response.status, 200);
+      assert.equal(response.headers.get('cache-control'), 'no-store');
+      return (await response.json()).siegeProfile;
+    };
+    assert.equal((await browser().request('/api/auth/account')).status, 401);
+    const empty = await profile(first);
+    assert.equal(empty.ladder, 1200);
+    assert.deepEqual(empty.groups.map(({ games, winRate, recent }) => [games, winRate, recent]),
+      Array.from({ length: 3 }, () => [0, null, []]));
+
+    const baseTime = Date.now();
+    for (const group of ['expert', 'tongxuan', 'p2p']) {
+      const mode = group === 'p2p' ? 'p2p' : 'pve';
+      for (let i = 0; i < 22; i += 1) {
+        const result = await post({ matchId: `${group}-${String(i).padStart(2, '0')}`, players: [{
+          userId: a.id, outcome: ['win', 'loss', 'draw'][i % 3], ratingDelta: 0,
+          details: { mode, difficulty: mode === 'p2p' ? null : group, playedAt: baseTime + Math.min(i, 20),
+            selfArea: i, opponentArea: 14, side: 1 }
+        }] });
+        assert.equal(result.status, 201);
+        assert.equal((await result.json()).players[0].ratingAfter, 1200);
+      }
+    }
+
+    // Missing playedAt falls back to ingestion time; missing area stays unknown.
+    advance(10_000);
+    const old = await post({ matchId: 'old-expert', players: [{ userId: a.id, outcome: 'draw', ratingDelta: 0,
+      details: { mode: 'pve', difficulty: 'expert', selfArea: 0 } }] });
+    assert.equal(old.status, 201);
+    const pairing = await post({ matchId: 'shared-room', players: [
+      { userId: a.id, outcome: 'win', ratingDelta: 10, details: { mode: 'p2p', difficulty: null, playedAt: baseTime + 40, selfArea: 25, opponentArea: 9, side: 1 } },
+      { userId: b.id, outcome: 'loss', ratingDelta: -10, details: { mode: 'p2p', difficulty: null, playedAt: baseTime + 40, selfArea: 9, opponentArea: 25, side: 0 } }
+    ] });
+    assert.equal(pairing.status, 201);
+    const sample = { userId: a.id, outcome: 'win', ratingDelta: 0, details: { mode: 'pve', difficulty: 'expert' } };
+    assert.equal((await post({ matchId: 'other-season', season: 'test', players: [sample] })).status, 201);
+    assert.equal((await post({ matchId: 'other-game', players: [sample] }, 'bigarm')).status, 201);
+    assert.equal((await post({ matchId: 'unknown-mode', players: [{ ...sample, details: { mode: 'replay' } }] })).status, 201);
+
+    const own = await profile(first, '?userId=' + b.id);
+    assert.equal(own.ladder, 1200);
+    assert.deepEqual(own.groups.map(({ id, games, wins, losses, draws, winRate, recent }) =>
+      [id, games, wins, losses, draws, winRate, recent.length]), [
+      ['expert', 23, 8, 7, 8, 8 / 23, 20],
+      ['tongxuan', 22, 8, 7, 7, 8 / 22, 20],
+      ['p2p', 23, 9, 7, 7, 9 / 23, 20]
+    ]);
+    const [expert, tongxuan, online] = own.groups;
+    assert.ok(expert.recent[0].playedAt > baseTime + 40);
+    assert.deepEqual(expert.recent[0], { outcome: 'draw', playedAt: expert.recent[0].playedAt, ratingDelta: 0, selfArea: 0, opponentArea: null });
+    assert.deepEqual(tongxuan.recent.map((row) => row.selfArea), Array.from({ length: 20 }, (_, i) => 21 - i));
+    assert.deepEqual(online.recent[0], { outcome: 'win', playedAt: baseTime + 40, ratingDelta: 10, selfArea: 25, opponentArea: 9 });
+    const opponent = await profile(second, '?userId=' + a.id);
+    assert.deepEqual(opponent.groups.map((group) => group.games), [0, 0, 1]);
+    assert.deepEqual(opponent.groups[2].recent, [
+      { outcome: 'loss', playedAt: baseTime + 40, ratingDelta: -10, selfArea: 9, opponentArea: 25 }
+    ]);
+  });
+});
+
+test('Siege match rendering keeps the player area first, colors the larger area and formats rating changes', async () => {
+  class Element {
+    constructor() { this.children = []; }
+    append(...children) { this.children.push(...children); }
+  }
+  const context = vm.createContext({
+    document: { querySelector: () => null, createElement: () => new Element() },
+    location: { search: '' }, URLSearchParams, fetch: () => new Promise(() => {})
+  });
+  const script = await fs.readFile(path.join(__dirname, '../public/account.js'), 'utf8');
+  vm.runInContext(script, context);
+  const render = (outcome, ratingDelta, selfArea, opponentArea) =>
+    context.siegeMatch({ playedAt: 0, outcome, ratingDelta, selfArea, opponentArea }).children;
+  for (const [outcome, delta, self, opponent, display, label, colors] of [
+    ['win', 12, 25, 9, '+12', '胜', ['game-win', 'game-loss']],
+    ['loss', -12, 9, 25, '-12', '负', ['game-loss', 'game-win']],
+    ['draw', 0, 0, 0, '0', '平', [undefined, undefined]]
+  ]) {
+    const [, result, score, area] = render(outcome, delta, self, opponent);
+    assert.equal(result.textContent, label);
+    assert.equal(score.textContent, '分数变化：' + display);
+    assert.deepEqual(area.children.map((child) => typeof child === 'string' ? child : [child.textContent, child.className]),
+      [[String(self), colors[0]], '：', [String(opponent), colors[1]]]);
+  }
+  assert.deepEqual(render('draw', 0, null, 9)[3].children, ['—']);
+  assert.deepEqual(render('draw', 0, 9, null)[3].children, ['—']);
+});
 
 function gameFixture(filename) {
   const db = new DatabaseSync(filename);

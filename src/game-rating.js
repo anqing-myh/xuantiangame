@@ -3,7 +3,7 @@ function isZaizaiLadder(gameId, season) {
 }
 
 function initialRating(gameId, season) {
-  return isZaizaiLadder(gameId, season) ? 1200 : 1000;
+  return isZaizaiLadder(gameId, season) || (gameId === 'siege' && season === 'alltime') ? 1200 : 1000;
 }
 
 function zaizaiMigrationReview(db) {

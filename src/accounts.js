@@ -3,6 +3,7 @@ const { openAccountStore } = require('./account-store');
 const security = require('./account-security');
 const { gameProfiles, zaizaiVisit } = require('./game-profiles');
 const { initialRating } = require('./game-rating');
+const { siegeProfile } = require('./siege-profile');
 
 const DAY = 86_400_000;
 const GAME_NAMES = { zaizai: '仔仔', bigarm: '大臂', lastdawn: '末日黎明' };
@@ -175,7 +176,7 @@ function createAccounts({ filename, origin, production = false, trustProxy = fal
       zaizai.ladder = store.zaizaiLadderReady
         ? profiles.find((row) => row.game_id === 'zaizai' && row.season === 'alltime')?.rating ?? initialRating('zaizai', 'alltime')
         : null;
-      send(response, 200, { user: publicUser(user), gameProfiles: games, profiles,
+      send(response, 200, { user: publicUser(user), gameProfiles: games, siegeProfile: siegeProfile(store, user.id), profiles,
         matches: matches.map((match) => ({ ...match, details: JSON.parse(match.details) })) });
       return;
     }

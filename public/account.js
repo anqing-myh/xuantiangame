@@ -229,6 +229,55 @@ function gameProfileCard(game) {
   return card;
 }
 
+function siegeMatch(match) {
+  const row = textElement('li', '', 'siege-result');
+  const label = { win: '胜', loss: '负', draw: '平' }[match.outcome];
+  const delta = match.ratingDelta > 0 ? `+${match.ratingDelta}` : String(match.ratingDelta);
+  const area = textElement('span', '面积：');
+  const { selfArea, opponentArea } = match;
+  if (selfArea == null || opponentArea == null) {
+    area.append('—');
+  } else {
+    const selfColor = selfArea > opponentArea ? 'game-win' : selfArea < opponentArea ? 'game-loss' : '';
+    const opponentColor = selfArea > opponentArea ? 'game-loss' : selfArea < opponentArea ? 'game-win' : '';
+    area.append(textElement('b', String(selfArea), selfColor), '：', textElement('b', String(opponentArea), opponentColor));
+  }
+  row.append(textElement('time', gameTime.format(match.playedAt)), textElement('strong', label, outcomeClass(match.outcome)),
+    textElement('span', `分数变化：${delta}`), area);
+  return row;
+}
+
+function siegeProfileCard(game) {
+  const card = textElement('article', '', 'account-profile game-profile');
+  card.append(textElement('h3', game.name), textElement('span', '天梯分数', 'rating-label'),
+    textElement('p', String(game.ladder), 'rating'), textElement('p', '天梯暂未开放'));
+  const label = textElement('label', '对局模式：', 'game-mode');
+  const select = document.createElement('select');
+  for (const group of game.groups) select.append(new Option(group.name, group.id));
+  label.append(select);
+  const records = document.createElement('div');
+  const percent = new Intl.NumberFormat('zh-CN', { style: 'percent', maximumFractionDigits: 1 });
+  function showGroup() {
+    const group = game.groups.find((entry) => entry.id === select.value);
+    const winRate = group.winRate == null ? '—' : percent.format(group.winRate);
+    const totals = textElement('p', `总场次 ${group.games} · `);
+    totals.append(textElement('span', `${group.wins} 胜`, 'game-win'), ' / ',
+      textElement('span', `${group.losses} 负`, 'game-loss'), ` / ${group.draws} 平 · 胜率 ${winRate}`);
+    records.replaceChildren(totals, textElement('h4', '最近对局'));
+    if (group.recent.length === 0) {
+      records.append(textElement('p', '还没有对局记录。'));
+      return;
+    }
+    const list = textElement('ul', '', 'account-history');
+    list.append(...group.recent.map(siegeMatch));
+    records.append(list);
+  }
+  select.addEventListener('change', showGroup);
+  showGroup();
+  card.append(label, records);
+  return card;
+}
+
 async function showAccount() {
   const data = await api('/api/auth/account');
   title.textContent = '我的账号';
@@ -261,7 +310,7 @@ async function showAccount() {
     </div>`;
   document.querySelector('#username').textContent = data.user.username;
   document.querySelector('#joined').textContent = `加入于 ${new Date(data.user.createdAt).toLocaleDateString('zh-CN')}`;
-  document.querySelector('#game-profiles').append(...data.gameProfiles.map(gameProfileCard));
+  document.querySelector('#game-profiles').append(siegeProfileCard(data.siegeProfile), ...data.gameProfiles.map(gameProfileCard));
   async function logout(endpoint) {
     showMessage('');
     try { await api(endpoint, {}); location.assign('/login'); }
