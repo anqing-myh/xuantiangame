@@ -250,20 +250,22 @@ function siegeMatch(match) {
 function siegeProfileCard(game) {
   const card = textElement('article', '', 'account-profile game-profile');
   card.append(textElement('h3', game.name), textElement('span', '天梯分数', 'rating-label'),
-    textElement('p', String(game.ladder), 'rating'), textElement('p', '天梯暂未开放'));
+    textElement('p', String(game.ladder), 'rating'));
   const label = textElement('label', '对局模式：', 'game-mode');
   const select = document.createElement('select');
   for (const group of game.groups) select.append(new Option(group.name, group.id));
   label.append(select);
   const records = document.createElement('div');
   const percent = new Intl.NumberFormat('zh-CN', { style: 'percent', maximumFractionDigits: 1 });
+  const areaDiff = new Intl.NumberFormat('zh-CN', { maximumFractionDigits: 1, signDisplay: 'exceptZero' });
   function showGroup() {
     const group = game.groups.find((entry) => entry.id === select.value);
     const winRate = group.winRate == null ? '—' : percent.format(group.winRate);
     const totals = textElement('p', `总场次 ${group.games} · `);
     totals.append(textElement('span', `${group.wins} 胜`, 'game-win'), ' / ',
       textElement('span', `${group.losses} 负`, 'game-loss'), ` / ${group.draws} 平 · 胜率 ${winRate}`);
-    records.replaceChildren(totals, textElement('h4', '最近对局'));
+    const average = group.averageAreaDiff == null ? '—' : areaDiff.format(group.averageAreaDiff);
+    records.replaceChildren(totals, textElement('p', `平均终局面积差：${average}`), textElement('h4', '最近对局'));
     if (group.recent.length === 0) {
       records.append(textElement('p', '还没有对局记录。'));
       return;

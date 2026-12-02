@@ -123,8 +123,8 @@ test('Siege account profile scopes records, totals and recent matches to the sig
     assert.equal((await browser().request('/api/auth/account')).status, 401);
     const empty = await profile(first);
     assert.equal(empty.ladder, 1200);
-    assert.deepEqual(empty.groups.map(({ games, winRate, recent }) => [games, winRate, recent]),
-      Array.from({ length: 3 }, () => [0, null, []]));
+    assert.deepEqual(empty.groups.map(({ games, winRate, averageAreaDiff, areaGames, recent }) =>
+      [games, winRate, averageAreaDiff, areaGames, recent]), Array.from({ length: 3 }, () => [0, null, null, 0, []]));
 
     const baseTime = Date.now();
     for (const group of ['expert', 'tongxuan', 'p2p']) {
@@ -133,7 +133,7 @@ test('Siege account profile scopes records, totals and recent matches to the sig
         const result = await post({ matchId: `${group}-${String(i).padStart(2, '0')}`, players: [{
           userId: a.id, outcome: ['win', 'loss', 'draw'][i % 3], ratingDelta: 0,
           details: { mode, difficulty: mode === 'p2p' ? null : group, playedAt: baseTime + Math.min(i, 20),
-            selfArea: i, opponentArea: 14, side: 1 }
+            selfArea: i, opponentArea: 14, side: 1, finishReason: i === 0 ? 'resign' : i === 1 ? 'timeout' : null }
         }] });
         assert.equal(result.status, 201);
         assert.equal((await result.json()).players[0].ratingAfter, 1200);
@@ -150,7 +150,8 @@ test('Siege account profile scopes records, totals and recent matches to the sig
       { userId: b.id, outcome: 'loss', ratingDelta: -10, details: { mode: 'p2p', difficulty: null, playedAt: baseTime + 40, selfArea: 9, opponentArea: 25, side: 0 } }
     ] });
     assert.equal(pairing.status, 201);
-    const sample = { userId: a.id, outcome: 'win', ratingDelta: 0, details: { mode: 'pve', difficulty: 'expert' } };
+    const sample = { userId: a.id, outcome: 'win', ratingDelta: 0,
+      details: { mode: 'pve', difficulty: 'expert', selfArea: 100, opponentArea: 0 } };
     assert.equal((await post({ matchId: 'other-season', season: 'test', players: [sample] })).status, 201);
     assert.equal((await post({ matchId: 'other-game', players: [sample] }, 'bigarm')).status, 201);
     assert.equal((await post({ matchId: 'unknown-mode', players: [{ ...sample, details: { mode: 'replay' } }] })).status, 201);
@@ -164,15 +165,36 @@ test('Siege account profile scopes records, totals and recent matches to the sig
       ['p2p', 23, 9, 7, 7, 9 / 23, 20]
     ]);
     const [expert, tongxuan, online] = own.groups;
+    assert.deepEqual(own.groups.map(({ averageAreaDiff, areaGames }) => [averageAreaDiff, areaGames]),
+      [[-3.5, 22], [-3.5, 22], [-61 / 23, 23]]);
     assert.ok(expert.recent[0].playedAt > baseTime + 40);
     assert.deepEqual(expert.recent[0], { outcome: 'draw', playedAt: expert.recent[0].playedAt, ratingDelta: 0, selfArea: 0, opponentArea: null });
     assert.deepEqual(tongxuan.recent.map((row) => row.selfArea), Array.from({ length: 20 }, (_, i) => 21 - i));
     assert.deepEqual(online.recent[0], { outcome: 'win', playedAt: baseTime + 40, ratingDelta: 10, selfArea: 25, opponentArea: 9 });
     const opponent = await profile(second, '?userId=' + a.id);
     assert.deepEqual(opponent.groups.map((group) => group.games), [0, 0, 1]);
+    assert.equal(opponent.groups[2].averageAreaDiff, -16);
     assert.deepEqual(opponent.groups[2].recent, [
       { outcome: 'loss', playedAt: baseTime + 40, ratingDelta: -10, selfArea: 9, opponentArea: 25 }
     ]);
+
+    // A ranked result can have zero delta or no areas. The most recently played
+    // ranked result supplies the rating even when an older match arrives later.
+    for (const [matchId, playedAt, ratingAfter, finishReason] of [
+      ['rated-disconnect', baseTime + 60, 0, 'disconnect'],
+      ['rated-older', baseTime + 50, 1210, 'timeout']
+    ]) {
+      const result = await post({ matchId, players: [{ userId: b.id, outcome: 'loss', ratingDelta: 0,
+        details: { mode: 'p2p', difficulty: null, ranked: true, playedAt, ratingAfter, finishReason,
+          selfArea: 10, opponentArea: 10 } }] });
+      assert.equal(result.status, 201);
+    }
+    const rated = await profile(second);
+    assert.equal(rated.ladder, 0);
+    assert.equal(rated.groups[2].games, 3);
+    assert.equal(rated.groups[2].areaGames, 2);
+    assert.equal(rated.groups[2].averageAreaDiff, -8);
+    assert.equal((await profile(first)).ladder, 1200);
   });
 });
 
