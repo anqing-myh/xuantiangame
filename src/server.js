@@ -7,7 +7,7 @@ const { configuredProfileFiles } = require('./game-profiles');
 
 const ROOT = path.resolve(__dirname, '..');
 const PUBLIC = path.join(ROOT, 'public');
-const GAME_IDS = new Set(['zaizai', 'bigarm', 'lastdawn']);
+const GAME_IDS = new Set(['zaizai', 'bigarm', 'lastdawn', 'siege']);
 const MIME_TYPES = {
   '.html': 'text/html; charset=utf-8',
   '.css': 'text/css; charset=utf-8',

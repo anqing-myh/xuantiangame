@@ -42,6 +42,15 @@ body {
 .filing-link { display: inline-flex; align-items: center; gap: 6px; color: #bdbac2; font-size: 12px; text-decoration: underline; text-underline-offset: 3px; }
 .filing-link img { width: 18px; height: auto; }
 .filing-link:hover, .filing-link:focus-visible { color: var(--gold); }
+@media (min-width: 641px) {
+  .game-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .game-card, .game-content { display: flex; flex-direction: column; }
+  .game-content { flex: 1; }
+  .game-footer { margin-top: auto; }
+}
+@media (min-width: 1050px) {
+  .game-grid { grid-template-columns: repeat(4, minmax(0, 1fr)); }
+}
 @media (max-width: 640px) {
   .use-disclosure { margin: 18px 0; padding: 13px; gap: 10px; }
   .disclosure-title { font-size: 11px; }

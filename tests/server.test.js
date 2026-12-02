@@ -35,6 +35,15 @@ test('likes can be toggled by a visitor and are counted per game', async () => {
     const summary = await (await fetch(`${baseUrl}/api/likes`)).json();
     assert.equal(summary.likes.bigarm, 0);
     assert.equal(summary.likes.zaizai, 0);
+    assert.equal(summary.likes.siege, 0);
+    const siege = await fetch(`${baseUrl}/api/games/siege/like`, {
+      method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ visitorId })
+    });
+    assert.equal(siege.status, 200);
+    assert.deepEqual(await siege.json(), { liked: true, count: 1 });
+    const updated = await (await fetch(`${baseUrl}/api/likes`)).json();
+    assert.equal(updated.likes.siege, 1);
+    assert.equal(updated.likes.bigarm, 0);
   });
 });
 
@@ -68,7 +77,7 @@ test('public comment submission is disabled', async () => {
 test('homepage, background image, and game artwork are served', async () => {
   await withServer(async (baseUrl) => {
     assert.equal((await fetch(baseUrl)).status, 200);
-    for (const asset of ['favicon.svg', 'xuantian.png', 'zaizai.png', 'bigarm.png', 'lastdawn.png']) {
+    for (const asset of ['favicon.svg', 'xuantian.png', 'zaizai.png', 'bigarm.png', 'lastdawn.png', 'siege.png']) {
       const assetPath = asset === 'favicon.svg' ? '/favicon.svg' : `/assets/${asset}`;
       const response = await fetch(`${baseUrl}${assetPath}`);
       assert.equal(response.status, 200, asset);
