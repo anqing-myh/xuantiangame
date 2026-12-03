@@ -10,6 +10,12 @@ function seasonName(value = 'alltime') {
   return value;
 }
 
+function leaderboardPlayers(store, gameId, season) {
+  return store.all(`SELECT profiles.user_id AS userId, users.username, profiles.rating,
+    profiles.played, profiles.wins, profiles.losses, profiles.draws FROM profiles JOIN users ON users.id = profiles.user_id
+    WHERE game_id = ? AND season = ? ORDER BY rating DESC, played DESC, user_id LIMIT 100`, gameId, season);
+}
+
 function canonical(value) {
   if (Array.isArray(value)) return value.map(canonical);
   if (value && typeof value === 'object') {
@@ -81,9 +87,7 @@ async function handleGameApi({ request, response, url, store, client, readJson, 
     const season = seasonName(url.searchParams.get('season') || undefined);
     const ladder = isZaizaiLadder(client.id, season);
     if (ladder) requireZaizaiLadder(store);
-    const players = store.all(`SELECT profiles.user_id AS userId, users.username, profiles.rating,
-      profiles.played, profiles.wins, profiles.losses, profiles.draws FROM profiles JOIN users ON users.id = profiles.user_id
-      WHERE game_id = ? AND season = ? ORDER BY rating DESC, played DESC, user_id LIMIT 100`, client.id, season);
+    const players = leaderboardPlayers(store, client.id, season);
     send(response, 200, ladder ? {
       initialRating: initialRating(client.id, season), season,
       players: players.map(({ userId, username, rating, played, wins }) => ({ userId, username, rating, games: played, wins }))
@@ -107,4 +111,4 @@ async function handleGameApi({ request, response, url, store, client, readJson, 
   fail(404, '接口不存在。');
 }
 
-module.exports = { handleGameApi };
+module.exports = { handleGameApi, leaderboardPlayers };

@@ -62,6 +62,7 @@
 .account-profile h3 { margin: 0 0 5px; font-size: 16px; }
 .rating-label { display: block; margin-top: 15px; color: #b8b4bd; font-size: 13px; }
 .account-profile .rating { color: var(--gold); font: 30px/1.3 var(--mono); margin: 5px 0 15px; }
+.ladder-rank { color: inherit; font-weight: 700; }
 .game-profiles { display: grid; gap: 16px; }
 .game-profile { min-width: 0; overflow-wrap: anywhere; }
 .game-profile h4 { margin: 18px 0 4px; font-size: 15px; }

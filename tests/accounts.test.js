@@ -328,7 +328,7 @@ test('account uses the signed-in UUID for live game stats, keeps central history
 
     profileFiles.zaizai = path.join(path.dirname(filename), 'missing.sqlite');
     const partial = await (await player.request('/api/auth/account')).json();
-    assert.deepEqual(partial.gameProfiles[0], { id: 'zaizai', name: '仔仔', available: false, ladder: 1200 });
+    assert.deepEqual(partial.gameProfiles[0], { id: 'zaizai', name: '仔仔', available: false, ladder: 1200, ladderRank: null });
     assert.deepEqual(partial.gameProfiles[1], bigarmProfile);
     assert.deepEqual(partial.matches, account.matches);
     assert.equal((await player.request(detail)).status, 503);
@@ -513,15 +513,21 @@ test('Zaizai alltime uses 1200 throughout and preserves idempotency, other seaso
     const { user: first } = await a.register('天梯甲');
     const { user: second } = await b.register('天梯乙');
     const call = (route, body) => backend('/api/game/zaizai/' + route, body, 'zaizai');
-    const check = async (browser, user, rating, seasons) => {
+    const profile = async (viewer, query = '') => {
+      const response = await viewer.request('/api/auth/account' + query);
+      assert.equal(response.status, 200);
+      return (await response.json()).gameProfiles[0];
+    };
+    const check = async (browser, user, rating, seasons, rank) => {
       const player = await call('players/' + user.id);
       assert.equal(player.status, 200);
       assert.deepEqual(await player.json(), { initialRating: 1200, user: { id: user.id }, seasons });
-      const account = await (await browser.request('/api/auth/account')).json();
-      assert.equal(account.gameProfiles[0].ladder, rating);
+      const game = await profile(browser);
+      assert.equal(game.ladder, rating);
+      assert.equal(game.ladderRank, rank);
     };
     const board = 'leaderboard?season=alltime';
-    await check(a, first, 1200, []);
+    await check(a, first, 1200, [], null);
     assert.equal(store.get('SELECT COUNT(*) AS count FROM profiles').count, 0);
     assert.equal((await call('players/' + randomUUID())).status, 404);
     assert.deepEqual(await (await call(board)).json(), { initialRating: 1200, season: 'alltime', players: [] });
@@ -532,7 +538,7 @@ test('Zaizai alltime uses 1200 throughout and preserves idempotency, other seaso
     assert.deepEqual(await (await call(board)).json(), { initialRating: 1200, season: 'alltime', players: [
       { userId: first.id, username: first.username, rating: 1200, games: 1, wins: 0 }
     ] });
-    await check(a, first, 1200, [{ season: 'alltime', rating: 1200 }]);
+    await check(a, first, 1200, [{ season: 'alltime', rating: 1200 }], 1);
     const match = { matchId: 'rated', players: [
       { userId: first.id, outcome: 'win', ratingDelta: 16 },
       { userId: second.id, outcome: 'loss', ratingDelta: -16 }
@@ -544,8 +550,8 @@ test('Zaizai alltime uses 1200 throughout and preserves idempotency, other seaso
     assert.equal(retry.status, 200);
     assert.deepEqual(await retry.json(), { ...result, duplicate: true });
     assert.equal((await call('matches', { ...match, players: zero.players })).status, 409);
-    await check(a, first, 1216, [{ season: 'alltime', rating: 1216 }]);
-    await check(b, second, 1184, [{ season: 'alltime', rating: 1184 }]);
+    await check(a, first, 1216, [{ season: 'alltime', rating: 1216 }], 1);
+    await check(b, second, 1184, [{ season: 'alltime', rating: 1184 }], 2);
     assert.deepEqual(await (await call(board)).json(), { initialRating: 1200, season: 'alltime', players: [
       { userId: first.id, username: first.username, rating: 1216, games: 2, wins: 1 },
       { userId: second.id, username: second.username, rating: 1184, games: 1, wins: 0 }
@@ -585,6 +591,15 @@ test('Zaizai alltime uses 1200 throughout and preserves idempotency, other seaso
     assert.equal(ranked.length, 100);
     assert.equal(ranked[0].userId, first.id);
     assert.deepEqual(ranked.slice(1).map((row) => row.rating), Array.from({ length: 99 }, (_, index) => 200 - index));
+    const unranked = await profile(b, '?userId=' + first.id);
+    assert.equal(unranked.ladder, 0);
+    assert.equal(unranked.ladderRank, null);
+
+    const entry = await call('matches', { matchId: 'rank-cutoff', players: [{ userId: second.id, outcome: 'win', ratingDelta: 102 }] });
+    assert.equal(entry.status, 201);
+    const last = (await (await call(board)).json()).players.at(-1);
+    assert.equal(last.userId, second.id); // More games break the tie at 102 points.
+    await check(b, second, last.rating, [{ season: 'alltime', rating: 102 }], 100);
   });
 });
 
@@ -617,6 +632,7 @@ for (const delta of [0, 25]) {
       const call = (route, body) => backend('/api/game/zaizai/' + route, body, 'zaizai');
       const account = await (await player.request('/api/auth/account')).json();
       assert.equal(account.gameProfiles[0].ladder, delta ? null : 1200);
+      assert.equal(account.gameProfiles[0].ladderRank, delta ? null : 1);
       assert.equal((await call('players/' + user.id)).status, delta ? 503 : 200);
       assert.equal((await call('leaderboard')).status, delta ? 503 : 200);
       assert.equal((await backend('/api/game/bigarm/leaderboard')).status, 200);

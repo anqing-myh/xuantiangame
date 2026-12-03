@@ -3,6 +3,7 @@ const { openAccountStore } = require('./account-store');
 const security = require('./account-security');
 const { gameProfiles, zaizaiVisit } = require('./game-profiles');
 const { initialRating } = require('./game-rating');
+const { handleGameApi, leaderboardPlayers } = require('./game-records');
 const { siegeProfile } = require('./siege-profile');
 
 const DAY = 86_400_000;
@@ -173,8 +174,12 @@ function createAccounts({ filename, origin, production = false, trustProxy = fal
         WHERE results.user_id = ? ORDER BY matches.created_at DESC, results.match_id DESC LIMIT 20`, user.id);
       const games = gameProfiles(profileFiles, user.id);
       const zaizai = games.find((game) => game.id === 'zaizai');
+      const board = store.zaizaiLadderReady ? leaderboardPlayers(store, 'zaizai', 'alltime') : [];
+      const rankIndex = board.findIndex((player) => player.userId === user.id);
+      zaizai.ladderRank = rankIndex === -1 ? null : rankIndex + 1;
       zaizai.ladder = store.zaizaiLadderReady
-        ? profiles.find((row) => row.game_id === 'zaizai' && row.season === 'alltime')?.rating ?? initialRating('zaizai', 'alltime')
+        ? board[rankIndex]?.rating ?? profiles.find((row) => row.game_id === 'zaizai' && row.season === 'alltime')?.rating ??
+          initialRating('zaizai', 'alltime')
         : null;
       send(response, 200, { user: publicUser(user), gameProfiles: games, siegeProfile: siegeProfile(store, user.id), profiles,
         matches: matches.map((match) => ({ ...match, details: JSON.parse(match.details) })) });
@@ -408,7 +413,6 @@ function createAccounts({ filename, origin, production = false, trustProxy = fal
       } else if (url.pathname.startsWith('/api/sso/')) {
         await ssoApi(request, response, url);
       } else if (url.pathname.startsWith('/api/game/')) {
-        const { handleGameApi } = require('./game-records');
         await handleGameApi({ request, response, url, store, client: clientFromRequest(request), readJson, send, now });
       } else {
         security.fail(405, '不支持的请求方式。');
